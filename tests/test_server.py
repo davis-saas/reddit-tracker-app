@@ -755,7 +755,7 @@ class RouteTests(Base):
         self.assertTrue(r.headers["Content-Type"].startswith("text/csv; charset=utf-8"))
         self.assertIn('attachment; filename="Acme Jane content.csv"', r.headers["Content-Disposition"])
         self.assertTrue(r.body.startswith("\ufeffkind,account,posted_date"))
-        self.assertIn("'=HYPERLINK", r.body)
+        self.assertIn('"💬 Comment in: =HYPERLINK(""http://x"")"', r.body)  # the label: no cell starts with =
         self.assertEqual(len(r.body.strip().splitlines()), 1 + 4)
         self.assertEqual(self.get(f"/api/export.csv?client={acme['id']}&tab=secrets").status, 400)
         self.assertEqual(self.get("/api/export.csv?client=c-nobody").status, 404)
@@ -1256,6 +1256,13 @@ class KeepTheSheetsNumbersTests(Base):
         self.assertEqual(after["account_daily"], self.before["account_daily"])
         comments = [r for r in after["content"][1:] if r[0] == "comment"]
         self.assertTrue(comments and all(r[6] == "Thanks, glad it helped!" for r in comments))
+        # comments are labelled once in the Sheet, never twice after a round trip, and saved without the label
+        self.assertTrue(all(r[5].startswith("💬 Comment in: ") and "Comment in: 💬" not in r[5]
+                            and r[5].count("Comment in:") == 1 for r in comments))
+        self.assertEqual([r[5] for r in after["content"]], [r[5] for r in self.before["content"]])
+        con = sqlite3.connect(self.data / "reddit.db")
+        self.assertFalse(con.execute("SELECT COUNT(*) FROM pro_items WHERE title LIKE '%Comment in:%'").fetchone()[0])
+        con.close()
 
     def test_numbers_already_on_this_computer_are_never_replaced(self):
         rows = [list(r) for r in self.before["account_daily"]]

@@ -434,6 +434,7 @@ CONTENT = ["kind", "account", "posted_date", "posted_month", "subreddit", "title
 HISTORY = ["export_date", "item_key", "kind", "account", "posted_date", "age_days", "views", "upvote_rate",
            "replies", "shares", "awards"]
 ITEM = "item_key, kind, account, published, subreddit, title, item_type, url, text"  # what the content tab shows
+COMMENT_LABEL = "💬 Comment in: "  # comments carry their thread's title, so they'd look like the post itself
 HISTORY_ITEM = "item_key, kind, account, published"  # all content_history needs: less to hold while it's read
 
 
@@ -477,6 +478,8 @@ def _content(walk: Iterator[tuple]) -> list[list]:
         pub = dt.date.fromisoformat(published)
         points = [((dt.date.fromisoformat(r[0]) - pub).days, r[2]) for r in s if r[2] is not None]
         newest = [next((r[i] for r in reversed(s) if r[i] is not None), None) for i in range(2, 7)]
+        if kind == "comment" and title:
+            title = COMMENT_LABEL + title
         rows.append([kind, account, published, published[:7], sub, title, text, itype, s[-1][0],
                      *newest, *[value_at_age(points, d) for d in MILESTONES], url, key])
     return [list(CONTENT)] + sorted(rows, key=lambda r: r[2], reverse=True)
@@ -552,6 +555,8 @@ def import_sheet_tables(con: sqlite3.Connection, users: dict, content: list, his
         who = mine(acct)
         if not who or not key or kind not in ("post", "comment") or not posted:
             continue
+        if kind == "comment" and str(title).startswith(COMMENT_LABEL):
+            title = title[len(COMMENT_LABEL):]
         upsert_item(con, key, kind, who, sub, title, itype or None, posted, url or None)
         if text:
             con.execute("UPDATE pro_items SET text=? WHERE item_key=? AND COALESCE(text, '')=''", (text, key))
