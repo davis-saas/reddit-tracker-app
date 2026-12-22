@@ -595,7 +595,7 @@ class Google:
     def _send(self, method: str, url: str, params: dict | None = None, body: dict | None = None,
               form: dict | None = None, token: str | None = None) -> dict:
         if params:
-            url += "?" + urllib.parse.urlencode(params)
+            url += "?" + urllib.parse.urlencode(params, doseq=True)
         headers, data = {"Accept": "application/json"}, None
         if form is not None:
             data = urllib.parse.urlencode(form).encode("ascii")
@@ -714,6 +714,14 @@ class Google:
 
     def values_get(self, sheet_id: str, a1: str, params: dict | None = None) -> dict:
         return self.request("GET", self._sheet(sheet_id, "/values/" + urllib.parse.quote(a1, safe="")), params)
+
+    def values_batch_get(self, sheet_id: str, ranges: list[str], columns: bool = False) -> list[list[list]]:
+        """The values of several ranges, in order, by rows (or by columns). Numbers come as numbers whatever their
+        format ("1,800" is 1800), and dates as the Sheet shows them."""
+        got = self.request("GET", self._sheet(sheet_id, "/values:batchGet"), {
+            "ranges": list(ranges), "majorDimension": "COLUMNS" if columns else "ROWS",
+            "valueRenderOption": "UNFORMATTED_VALUE", "dateTimeRenderOption": "FORMATTED_STRING"})
+        return [r.get("values") or [] for r in got.get("valueRanges") or []]
 
     def values_update(self, sheet_id: str, a1: str, values: list[list]) -> dict:
         return self.request("PUT", self._sheet(sheet_id, "/values/" + urllib.parse.quote(a1, safe="")),

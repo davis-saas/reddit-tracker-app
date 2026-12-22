@@ -1,6 +1,8 @@
 """Writing the three tabs to a Google Sheet, and the background job that keeps every Sheet up to date."""
 from __future__ import annotations
 
+import collections
+import contextlib
 import hashlib
 import itertools
 import json
@@ -19,25 +21,60 @@ CELL_LIMIT = 10_000_000     # cells in one spreadsheet (Google's limit)
 CELL_CHARS = 49_000         # a cell holds at most 50,000 characters
 RETRY_SECONDS = 300
 ANSWER_SECONDS = 0.3        # start() waits at most this long to learn whether there's anything to write
+BAD_NUMBERS = ("Some of this client's saved numbers can't be read, so the Sheet wasn't changed. The other Sheets still "
+               "update. Put back an earlier copy in Settings (Undo an import).")
 AFTER_CRASH = "Not updated yet: Reddit Tracker will try again in a few minutes."
 # Problems only a person can fix: a pass that ends with them still counts as complete
-LASTING = frozenset({"not_found", "read_only", "trashed", "protected", "api_off", "shrink", "not_a_sheet",
-                     "excel_file", "shared", "too_big", "too_much", "drive_full"})
+LASTING = frozenset({"not_found", "read_only", "trashed", "protected", "api_off", "shrink", "tab_taken",
+                     "not_a_sheet", "excel_file", "shared", "too_big", "too_much", "drive_full", "bad_numbers"})
 # The sign-in (or google_app.json) is gone: stop, keep it pending, no timed retry
 STOP_PASS = ("rejected", "signed_out", "app_refused")
 META_FIELDS = ("properties.title,sheets(properties(sheetId,title,gridProperties(rowCount,columnCount,"
                "frozenRowCount)),charts(chartId))")
 
 
-class ShrinkError(GoogleError):
-    """A Sheet would lose more than half its rows: refused, so an old or missing database never wipes it."""
+# What tells each tab's rows apart, and what they are in plain words (one, several)
+KEYS = {"content": ("item_key",), "account_daily": ("account", "date"), "content_history": ("export_date", "item_key")}
+HOLDS = {"content": ("post or comment", "posts and comments"), "account_daily": ("Account day", "Account days"),
+         "content_history": ("row of earlier numbers", "rows of earlier numbers")}
+TOP_ROWS = 20  # how far down a tab without a header is looked at for something else
 
-    def __init__(self, before: int, after: int):
-        super().__init__("shrink", f"This Sheet has {before} rows for these clients but Reddit Tracker on this "
-                         f"computer has only {after} (it may have been filled by an older tracker). Press Keep the "
-                         "Sheet's numbers to copy them onto this computer, or Use this computer's numbers to "
-                         "overwrite the Sheet.")
-        self.before, self.after = before, after
+
+class ShrinkError(GoogleError):
+    """A Sheet holds rows for its clients that this computer doesn't have: refused, so an old, missing or other
+    computer's database never wipes them."""
+
+    def __init__(self, tab: str, extra: int):
+        super().__init__("shrink", f"This Sheet has {extra} {HOLDS[tab][extra != 1]} that Reddit Tracker on this "
+                         f"computer doesn't have, so nothing in it was overwritten. Press Keep the Sheet's numbers to "
+                         "copy them onto this computer first, or Use this computer's numbers to remove them from the "
+                         "Sheet.")
+        self.tab, self.extra = tab, extra
+
+
+class OthersError(GoogleError):
+    """A Sheet holds rows of accounts it isn't for that this computer doesn't have either: it may be the only place
+    that has them (a client added after a backup was made, a teammate's client, a mistyped username)."""
+
+    def __init__(self, accounts: list[str], everyone: bool = True):
+        some = [f"u/{a}" for a in accounts[:3]] + ([f"{len(accounts) - 3} more"] if len(accounts) > 3 else [])
+        names = " and ".join([", ".join(some[:-1]), some[-1]] if len(some) > 1 else some)
+        super().__init__("shrink", f"This Sheet also has numbers of {names} that Reddit Tracker on this computer doesn't "
+                         "have, so nothing in it was overwritten. " + (
+                             "To keep them, add the missing client first, then press Keep the Sheet's numbers." if everyone
+                             else "If that's this client, correct the username, then press Keep the Sheet's numbers. If "
+                             "not, choose another Sheet.") +
+                         " Use this computer's numbers removes them from the Sheet.")
+        self.accounts = accounts
+
+
+class TabTaken(GoogleError):
+    """A tab with one of our names holds something else (someone's own "Content" tab): never overwritten."""
+
+    def __init__(self, title: str):
+        super().__init__("tab_taken", f"This Sheet already has a tab named “{title}” with something else in it, so "
+                         "nothing was overwritten. Rename that tab in Google Sheets and press Try again, or choose "
+                         "another Sheet.")
 
 
 def _quote(title: str) -> str:
@@ -117,23 +154,77 @@ def _tabs(meta: dict) -> dict[str, dict]:
     return out
 
 
-def _shrink_guard(google, sheet_id: str, content_tab: dict, header: list, rows_out: int, allow_drop: int,
-                  users: set[str] | None) -> None:
-    """Refuse when the content tab would lose more than half of this Sheet's own rows (grid rows count)."""
-    before = have = content_tab["rows"] - 1
+def _is_ours(top: list[list], header: list) -> bool:
+    """Whether a tab's first rows are ours (our header, or an older version's shorter one) or empty."""
+    first = [str(v).strip() for v in (top[0] if top else [])]
+    if not any(first):
+        return not any(str(v).strip() for row in top for v in row)
+    return first[:len(header)] == list(header)[:len(first)]
 
-    def too_small(may_go: int) -> bool:
-        return before >= 100 and rows_out < before / 2 and rows_out < (before - may_go) * 0.99
-    if too_small(allow_drop) and users is not None and "account" in header:
-        # Only this Sheet's own accounts count: other accounts' rows (a copied Sheet) and empty rows may go
-        col = _column(header.index("account") + 1)
-        got = google.values_get(sheet_id, f"{_quote(content_tab['title'])}!{col}1:{col}",
-                                {"majorDimension": "COLUMNS"})
-        accounts = (got.get("values") or [[]])[0][1:]
-        have = sum(str(a or "").lower() in users for a in accounts)
-        allow_drop = max(allow_drop, before - have)
-    if too_small(allow_drop):
-        raise ShrinkError(have, rows_out)
+
+def _check_tabs(google, sheet_id: str, before: dict, tables: dict, users: set[str] | None, allow_shrink: bool,
+                wrote: dict, others: Callable | None = None) -> None:
+    """Look before anything is overwritten: a tab with one of our names must be ours (TabTaken), and, unless
+    allow_shrink, hold no row for these usernames that isn't in `tables` (ShrinkError). Another account's rows (a
+    copied Sheet, a paused client) may go when this computer has them too (OthersError if not; others: see
+    write_tables). The rows are compared at every write: as many as last time can still be other ones (another
+    computer wrote them, or this one lost its database). wrote: {tab: id} of the tabs this computer filled, which
+    are known to be ours."""
+    look = {name: before[name] for name in tables if name in before}
+    strange = [n for n in look if look[n]["rows"] and wrote.get(n) != look[n]["id"]]
+    if strange:
+        tops = google.values_batch_get(sheet_id, [f"{_quote(look[n]['title'])}!1:{min(TOP_ROWS, look[n]['rows'])}"
+                                                  for n in strange])
+        for name, top in zip(strange, tops):
+            if not _is_ours(top, _header(tables[name])):
+                raise TabTaken(look[name]["title"])
+    if allow_shrink:
+        return
+    compare, ranges = [], []
+    for name, tab in look.items():
+        header = list(_header(tables[name]))
+        key = [c for c in KEYS.get(name, ()) if c in header] or header
+        # an older version's narrower tab may lack a key column: its rows then match none of ours
+        cols = [c for c in key + (["account"] if "account" in header and "account" not in key else [])
+                if header.index(c) < tab["cols"]]
+        if tab["rows"] < 2 or not cols:
+            continue
+        compare.append((name, header, key, cols))
+        ranges += [f"{_quote(tab['title'])}!{c}2:{c}" for c in (_column(header.index(c) + 1) for c in cols)]
+    answer = google.values_batch_get(sheet_id, ranges, columns=True) if ranges else []  # one request for all tabs
+    lost, strangers = None, {}  # strangers: {lower-case username: as the Sheet spells it}
+    for name, header, key, cols in compare:
+        got, answer = answer[:len(cols)], answer[len(cols):]
+        who = cols.index("account") if users is not None and "account" in cols else None
+
+        def key_of(values) -> tuple:
+            return tuple(str(v).strip().lower() if c == "account" else str(v).strip() for c, v in zip(key, values))
+
+        def drop(rows: dict, have: Iterable[list]) -> None:
+            """Take out of `rows` ({key: …}) what this computer has."""
+            at = [header.index(c) for c in key]
+            for r in itertools.islice(iter(have), 1, None):
+                rows.pop(key_of("" if r[i] is None else r[i] for i in at), None)
+        theirs, foreign = collections.Counter(), {}
+        for r in itertools.zip_longest(*((c[0] if c else []) for c in got), fillvalue=""):
+            account = "" if who is None else str(r[who]).strip()
+            if who is None and any(str(v).strip() for v in r) or account.lower() in (users or ()):
+                theirs[key_of(r)] += 1
+            elif account:
+                foreign[key_of(r)] = account
+        if theirs:
+            drop(theirs, tables[name])
+        if theirs and not lost:
+            lost = ShrinkError(name, sum(theirs.values()))
+        if foreign and others:
+            with others({a.lower() for a in foreign.values()}, name) as have:
+                drop(foreign, have[name])
+            for account in foreign.values():
+                strangers.setdefault(account.lower(), account)
+    if strangers:  # said first: once they're added, "Keep the Sheet's numbers" takes everything in one go
+        raise OthersError(list(strangers.values()))
+    if lost:
+        raise lost
 
 
 def _add_tabs(google, sheet_id: str, names: list[str], size: dict, tabs: dict) -> None:
@@ -154,18 +245,19 @@ def _add_tabs(google, sheet_id: str, names: list[str], size: dict, tabs: dict) -
             add(still)
 
 
-def write_tables(google, sheet_id: str, tables: dict, allow_drop: int = 0, users: set[str] | None = None,
-                 allow_shrink: bool = False) -> dict:
-    """Write {tab: [header, *rows]} to a Sheet: {"title", "rows", "digest", "tabs"} (content rows;
-    tables_digest of what was sent; {tab: its numeric id}, which a Data Studio link names). A tab's rows may also come from a source with len() that can be iterated more than once
-    (store.History): sent a part at a time. Overwrites in place and trims, so a tab is never empty while
-    Looker Studio reads it. allow_drop: content rows that may leave on purpose; users: the lower-case
-    usernames this Sheet is for (other accounts' rows already in it may go too)."""
+def write_tables(google, sheet_id: str, tables: dict, users: set[str] | None = None, allow_shrink: bool = False,
+                 wrote: dict | None = None, others: Callable | None = None) -> dict:
+    """Write {tab: [header, *rows]} to a Sheet: {"title", "rows", "digest", "tabs"} (content rows; tables_digest of
+    what was sent; {tab: its numeric id}, which a Data Studio link names, and to give back as `wrote` at the next
+    write). A tab's rows may also come from a source with len() that can be iterated more than once
+    (store.History): sent a part at a time. Overwrites in place and trims, so a tab is never empty while Looker
+    Studio reads it. users: the lower-case usernames this Sheet is for. others: `with others(usernames, tab) as
+    tables` gives what this computer has of other accounts. Refuses to overwrite anything that isn't ours or isn't
+    on this computer (_check_tabs)."""
     rows_out = len(tables["content"]) - 1 if "content" in tables else 0
     meta = google.get_meta(sheet_id, META_FIELDS)
     before = _tabs(meta)
-    if "content" in before and "content" in tables and not allow_shrink:
-        _shrink_guard(google, sheet_id, before["content"], _header(tables["content"]), rows_out, allow_drop, users)
+    _check_tabs(google, sheet_id, before, tables, users, allow_shrink, wrote or {}, others)
     # at least 2 rows, and one more than the rows someone froze (Google keeps a row below them)
     size = {name: (max(len(rows), 2, (before.get(name) or {}).get("frozen", 0) + 1), len(_header(rows)))
             for name, rows in tables.items()}
@@ -222,8 +314,8 @@ class SheetsJob:
     sheets_status.json (its only writer). A change counts as written only when a pass that started
     after it got through every Sheet, or stopped on a problem only a person can fix. A Sheet whose
     last write worked and already shows what a pass would write is left alone, unless forced.
-    build_targets() lists the Sheets ({"key", "name", "sheet_id", "users", "allow_drop", "read_tables"});
-    `with t["read_tables"]() as tables` builds one Sheet's tables, right before it's written."""
+    build_targets() lists the Sheets ({"key", "name", "sheet_id", "users", "read_tables", "others"});
+    `with t["read_tables"]() as tables` builds one Sheet's tables, right before it's written (others: write_tables)."""
 
     def __init__(self, status_path: Path, db_lock, build_targets: Callable[[], list], google,
                  log: Callable[[str], None], clock: Callable[[], float] = time.time, timer=threading.Timer):
@@ -269,7 +361,7 @@ class SheetsJob:
         return dict(entry) if isinstance(entry, dict) else None
 
     def allow_shrink_once(self, sheet_id: str) -> None:
-        """Let the next write replace this Sheet even if it shrinks a lot ("Replace anyway")."""
+        """Let the next write remove rows that are only in this Sheet ("Use this computer's numbers")."""
         def change(d):
             d.setdefault("sheets", {}).setdefault(sheet_id, {})["allow_shrink"] = True
         self._change(change)
@@ -287,17 +379,33 @@ class SheetsJob:
             self.log(f"Couldn't save how the Sheets went: {e}")
 
     def rewrite(self, sheet_id: str) -> None:
-        """Write this Sheet at the next pass even if its numbers haven't changed (the others stay skipped).
+        """Write this Sheet at the next pass even if its numbers haven't changed (the others stay skipped), and
+        look at everything in it first: it may have been filled elsewhere since this computer last wrote it. An
+        unused "Use this computer's numbers" ends here: it was said about other numbers or another moment.
         "asked" counts these, so a pass that read the Sheet's status before this can't record it as done."""
         def change(d):
             entry = (d.get("sheets") or {}).get(sheet_id)
             if isinstance(entry, dict):
-                entry.pop("hash", None)
-                entry["asked"] = int(entry.get("asked") or 0) + 1
+                self._start_over(entry)
         try:
             self._change(change)
         except OSError as e:
             self.log(f"Couldn't save how the Sheets went: {e}")
+
+    def rewrite_all(self) -> None:
+        """rewrite() for every Sheet ever written: other numbers are about to take the place of these, or did.
+        Raises OSError when it can't be saved: no "Use this computer's numbers" may outlive the numbers it was about."""
+        def change(d):
+            for entry in (d.get("sheets") or {}).values():
+                if isinstance(entry, dict):
+                    self._start_over(entry)
+        self._change(change)
+
+    @staticmethod
+    def _start_over(entry: dict) -> None:
+        for k in ("hash", "wrote", "allow_shrink"):
+            entry.pop(k, None)
+        entry["asked"] = int(entry.get("asked") or 0) + 1
 
     def set_tabs(self, sheet_id: str, tabs: dict) -> None:
         """Keep a Sheet's {tab: id} found outside a write (a Sheet last written before they were kept)."""
@@ -320,9 +428,10 @@ class SheetsJob:
         return self._load().get("last_import")
 
     def _record(self, sheet_id: str, ok: bool, code=None, message=None, rows=None, title=None,
-                digest: str | None = None, asked: int = 0, tabs: dict | None = None) -> None:
-        """asked: the Sheet's "asked" count when the pass read its status (see rewrite). tabs: {tab: id}
-        as the write found them (kept from before when not given)."""
+                digest: str | None = None, asked: int = 0, tabs: dict | None = None,
+                wrote: dict | None = None) -> None:
+        """asked: the Sheet's "asked" count when the pass read its status (see rewrite). tabs, wrote: as
+        write_tables left them (kept from before when not given)."""
         now = utc_stamp(self.clock())
 
         def change(d):
@@ -338,6 +447,8 @@ class SheetsJob:
                 entry["asked"] = prev["asked"]
             if tabs or prev.get("tabs"):
                 entry["tabs"] = tabs or prev["tabs"]
+            if fresh and (wrote or prev.get("wrote")):
+                entry["wrote"] = wrote or prev["wrote"]
             if not ok and prev.get("allow_shrink"):
                 entry["allow_shrink"] = True  # used up only by a write that worked
             sheets[sheet_id] = entry
@@ -483,10 +594,20 @@ class SheetsJob:
         sheet_id = t["sheet_id"]
         saved = self.sheet_status(sheet_id) or {}
         asked = int(saved.get("asked") or 0)
-        with t["read_tables"]() as tables:
+        with contextlib.ExitStack() as opened:
+            try:
+                tables = opened.enter_context(t["read_tables"]())
+            except (ValueError, TypeError) as e:  # a value that can't be used: this client's problem only
+                return self._bad_numbers(i, t, e)
+            # read again: "Use this computer's numbers" counts only when it's about the numbers just read
+            saved = self.sheet_status(sheet_id) or {}
             # read twice only when it may be unchanged: a Sheet that's written anyway is hashed as it's sent
             if not force and saved.get("ok") and saved.get("hash") and not saved.get("allow_shrink"):
-                if saved["hash"] == tables_digest(tables):
+                try:
+                    same = saved["hash"] == tables_digest(tables)
+                except (ValueError, TypeError) as e:  # content_history is only read now (store.History)
+                    return self._bad_numbers(i, t, e)
+                if same:
                     self._mark(i, "done", rows=saved.get("rows"))  # it already shows exactly this: no Google call
                     self._record(sheet_id, True, rows=saved.get("rows"), title=saved.get("title"),
                                  digest=saved["hash"], asked=asked)
@@ -495,12 +616,17 @@ class SheetsJob:
                 self._drop_hashes([sheet_id])  # a write cut off half-way must not count as done
             self._mark(i, "writing")
             try:
-                got = write_tables(self.google, sheet_id, tables, t.get("allow_drop", 0), t.get("users"),
-                                   allow_shrink=bool(saved.get("allow_shrink")))
+                got = write_tables(self.google, sheet_id, tables, t.get("users"),
+                                   allow_shrink=bool(saved.get("allow_shrink")), wrote=saved.get("wrote"),
+                                   others=t.get("others"))
+            except (ValueError, TypeError) as e:
+                return self._bad_numbers(i, t, e)
             except Exception as e:
                 code, message, offline = problem(e)
                 if code == "too_much" and t["key"] != "all":
                     message = MESSAGES["too_much_one"]  # pausing others or another Sheet can't help a client's own
+                if isinstance(e, OthersError) and t["key"] != "all":
+                    message = OthersError(e.accounts, everyone=False).message
                 self.log(f"{t['name']}: the Sheet wasn't updated. {message}")
                 self._mark(i, "failed", code=code, message=message)
                 self._record(sheet_id, False, code, message)
@@ -508,8 +634,14 @@ class SheetsJob:
                 return code if offline or code in STOP_PASS or code == "quota" else None
         self._mark(i, "done", rows=got["rows"])
         self._record(sheet_id, True, rows=got["rows"], title=got["title"], digest=got["digest"], asked=asked,
-                     tabs=got.get("tabs"))
+                     tabs=got["tabs"], wrote=got["tabs"])
         return None
+
+    def _bad_numbers(self, i: int, t: dict, e: Exception) -> None:
+        """This client's saved numbers can't be read: said on its card, and the other Sheets carry on."""
+        self.log(f"{t['name']}: the saved numbers couldn't be read: {type(e).__name__}: {e}")
+        self._mark(i, "failed", code="bad_numbers", message=BAD_NUMBERS)
+        self._record(t["sheet_id"], False, "bad_numbers", BAD_NUMBERS)
 
     def _end_pass(self, gen: int, complete: bool, retry: bool, seconds: int | None = None) -> None:
         def change(d):

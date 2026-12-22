@@ -107,9 +107,11 @@ main{flex:1;min-width:0;padding:40px clamp(16px,3.5vw,56px) 56px}
 .sht{font:700 15px var(--fh);color:var(--h);margin-bottom:8px}.more{margin-top:14px}
 .rep{margin-top:18px;padding-top:18px;border-top:var(--bd)}.rep .help{margin-top:8px}
 .notes{padding:4px 22px 16px;display:grid;gap:4px}.notes li{display:flex;gap:8px}.notes .i{margin-top:2px}
+.dueh{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 16px}.due p{margin-top:6px}
 .empty{padding:28px 22px;text-align:center}
-.srow{display:grid;grid-template-columns:220px 1fr auto;gap:8px 20px;padding:18px 22px}.srow+.srow{border-top:var(--bd)}
+.srow{display:grid;grid-template-columns:200px minmax(220px,1fr) fit-content(48%);gap:8px 20px;padding:18px 22px}.srow+.srow{border-top:var(--bd)}
 .sk{font:700 14.5px var(--fh);color:var(--h)}.sv{min-width:0;font-size:14px;display:grid;gap:4px;justify-items:start}.sx{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;align-items:flex-start}
+.cps{list-style:none;padding:0;width:100%;display:grid}.cps li{display:flex;justify-content:space-between;align-items:center;gap:8px 14px;padding:8px 0;border-top:var(--bd)}.cps .btn{white-space:nowrap;flex:none}.sv details{width:100%}.sv summary{cursor:pointer;padding:8px 0;font-weight:600}.sold{margin-top:10px}#banner>.card{margin-bottom:22px}
 .sl .shc a{font-weight:700}.sl .srow .sk a{color:var(--h);text-decoration:none}.sl .srow .sk a:hover{color:var(--lime);text-decoration:underline}
 .lnk{gap:6px;width:100%}.lnk input{margin:0}.lnk .btn{flex:none}
 .hb{font-size:14.5px}.hb ol{padding-left:22px;display:grid;gap:8px}.hb p{margin-top:10px}.hb .btn{margin-top:16px}
@@ -132,6 +134,7 @@ dialog::backdrop{background:rgba(0,0,0,.65)}
 input[type=text]{font:inherit;width:100%;min-height:42px;margin-top:6px;padding:8px 12px;border-radius:8px;border:1px solid var(--ln2);background:var(--in2);color:var(--h)}
 input[type=text]:focus{outline:none;border-color:var(--lime);box-shadow:0 0 0 3px rgba(205,215,105,.25)}input[aria-invalid=true]{border-color:var(--bad)}
 input[readonly],.rov,.shb{background:var(--in2)}.rov,.shb{margin-top:6px;padding:10px 12px;border-radius:8px;border:var(--bd)}
+@media (max-width:1180px){.srow{grid-template-columns:180px minmax(0,1fr)}.sx{grid-column:2;justify-content:flex-start}}
 @media (max-width:859px){
  .shell{display:block}
  .side{position:static;width:auto;height:auto;overflow:visible;flex-direction:row;flex-wrap:wrap;align-items:center;gap:10px 12px;padding:12px 16px;border-right:0;border-bottom:var(--bd)}
@@ -142,7 +145,7 @@ input[readonly],.rov,.shb{background:var(--in2)}.rov,.shb{margin-top:6px;padding
  .ncl{order:9;width:100%;border-top:var(--bd);padding-top:8px;margin-top:4px}.nh{padding:4px 2px;font-size:13px}
  .cls{flex-direction:row;flex-wrap:wrap;gap:6px;margin:4px 0}.cn{border:var(--bd);min-height:44px;max-width:100%}.addc{margin:6px 0 0}.ncl .tog{margin:0;min-height:44px}
  main{padding:24px 16px 40px}h1{font-size:28px}
- .bar{left:0}.srow{grid-template-columns:1fr}.sx{justify-content:flex-start}
+ .bar{left:0}.srow{grid-template-columns:minmax(0,1fr)}.sx{grid-column:auto}
  .rl>li{grid-template-columns:1fr}.bcc{grid-template-columns:1fr}.bcc .cell{grid-template-columns:84px 18px 1fr}.bcc .lab{grid-column:auto}}
 @media (max-width:640px){
  .drop{flex-wrap:wrap;padding:18px}.drop>.btn{width:100%}.start{padding:16px 16px 4px}
@@ -171,6 +174,7 @@ input[readonly],.rov,.shb{background:var(--in2)}.rov,.shb{margin-top:6px;padding
 <symbol id="i-sheet"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M4 9h16M4 15h16M10 9v12"/></symbol>
 <symbol id="i-gear"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></symbol>
 <symbol id="i-book"><path d="M4 19.5V5a2 2 0 0 1 2-2h14v15H6a2 2 0 0 0-2 2 2 2 0 0 0 2 2h14M8 7h8"/></symbol>
+<symbol id="i-chart"><path d="M4 4v16h16M8.5 16v-4M12.5 16V8M16.5 16v-6"/></symbol>
 <symbol id="i-pause"><circle cx="12" cy="12" r="9"/><path d="M10 9v6M14 9v6"/></symbol>
 <symbol id="i-edit"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></symbol>
 
@@ -234,8 +238,8 @@ const REPORTISH=/(Post Insights|Comment Insights|Account Performance) Report/i;
 const SHEETS={started:'Updating your Google Sheets now.',queued:'Your Sheets update right after this one.',
  not_signed_in:'Sign in with Google to put the new numbers in your Sheets.',nothing_to_do:'No client has a Google Sheet yet.'};
 const DEMO=(location.hash.match(/^#demo=(\w+)/)||[])[1]||'';
-const VIEWS=['upload','client','sheets','settings','howto'],DUE=14;
-let S=null,plan=null,files=new Map(),nextId=1,down=false,needLink='',busy=false,checking=false,previewT=0,previewSeq=0,pollT=0,toastT=0,
+const VIEWS=['upload','client','sheets','settings','howto'],DUE=7,LAG={post:0,comment:0,account:2};
+let copies=null,copiesKey='',S=null,plan=null,files=new Map(),nextId=1,down=false,needLink='',busy=false,checking=false,previewT=0,previewSeq=0,pollT=0,toastT=0,
  note='',prevErr='',importErr='',receipt=null,signin=null,after=null,lastAt,lastFin,ended=0,barHide=false,dlgSubmit=null,opener=null,fails=0,statusErr='',pasting=0,quick=0;
 const ui={menu:false,paused:false,view:'upload',cid:''},Q='sm quiet',acting=new Set();
 const plural=(n,w)=>`${n} ${w}${n===1?'':'s'}`;
@@ -260,6 +264,14 @@ readView();
 
 function daysAgo(d){const x=new Date(d+'T00:00:00'),t=new Date();t.setHours(0,0,0,0);return Math.round((t-x)/864e5)}
 function dayLabel(d){const n=daysAgo(d),x=new Date(d+'T00:00:00');return n===0?'today':n===1?'yesterday':x.toLocaleDateString('en-GB',{day:'numeric',month:'short',year:x.getFullYear()===new Date().getFullYear()?undefined:'numeric'})}
+// Upload-by dates: a week after the last upload, or sooner for a busy account (the server works them out)
+const dueDay=d=>{const n=-daysAgo(d);return n===0?'today':n===1?'tomorrow':new Date(d+'T00:00:00').toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short'})};
+const shortDay=d=>new Date(d+'T00:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'});
+const overdue=c=>c.upload_by?daysAgo(c.upload_by):-1;  // days: 0 = due today
+const stale=(k,d)=>daysAgo(d)>=DUE+LAG[k];
+function dueText(c){const n=overdue(c),l=c.lost_after,gone=l&&daysAgo(l)>0;if(!c.upload_by)return'';
+ return (n>0?`Overdue since ${dueDay(c.upload_by)}.`:n===0?'Upload today.':`Upload again by ${dueDay(c.upload_by)}.`)+
+  (gone?" New posts or comments may already be dropping out of Reddit's file, so upload today.":l?` After ${dueDay(l)}, new posts or comments could be lost.`:'')}
 function when(iso){const d=new Date(iso),o={hour:'2-digit',minute:'2-digit'};
  return !iso||isNaN(d)?'':d.toDateString()===new Date().toDateString()?d.toLocaleTimeString([],o):d.toLocaleString('en-GB',{day:'numeric',month:'short',...o})}
 
@@ -276,9 +288,12 @@ function put(el,html){if(el.__h===html)return;const a=document.activeElement,key
 
 async function api(path,body){
  if(DEMO)return demoApi(path,body);
- const opt={headers:{'Content-Type':'application/json','X-RT':'1'},cache:'no-store'};if(body){opt.method='POST';opt.body=JSON.stringify(body)}
+ const opt={headers:{'Content-Type':'application/json','X-RT':'1'},cache:'no-store'};if(body){opt.method='POST';
+  if(body instanceof Blob){opt.headers['Content-Type']='application/octet-stream';opt.body=body}else opt.body=JSON.stringify(body)}
  let res,data=null;
- try{res=await fetch(path,opt)}catch(e){setDown(true);throw new Error(GONE)}
+ try{res=await fetch(path,opt)}catch(e){
+  if(body instanceof Blob)try{await body.slice(0,1).arrayBuffer()}catch(x){throw new Error("This file can't be read any more. Copy it onto this computer, then choose it again.")}
+  setDown(true);throw new Error(GONE)}
  setDown(false);try{data=await res.json()}catch(e){}
  if(res.status===403&&data&&data.code==='need_link'){needLink=data.error;render()}
  if(!res.ok||!data)throw Object.assign(new Error(data&&data.error||`Something went wrong (error ${res.status}). Try again in a minute.`),{code:data&&data.code,field:data&&data.field});
@@ -340,12 +355,14 @@ function cstat(c){const sh=c.sheet||{};
  if(c.paused)return['pz','pause','Paused'];
  if(sh.state==='problem')return['bad','xc','Sheet problem'];
  if(K3.some(k=>slotFile(c.id,k)))return['in','upload','Files ready'];
- if(K3.some(k=>{const d=c.last&&c.last[k];return!d||daysAgo(d)>=DUE}))return['warn','alert','Needs files'];
+ if(K3.some(k=>!(c.last&&c.last[k])))return['warn','alert','Needs files'];
+ const n=overdue(c);if(n>=0)return['warn','alert',n?'Overdue':'Due today'];
  if(!sh.id)return['warn','alert','No Sheet yet'];
+ if(sh.state==='waiting')return['warn','alert','Sheet waiting'];
  return['ok','done','Up to date']}
 function renderNav(ok){if(!ok)return put($('nav'),'');
  const cur=v=>ui.view===v?' aria-current="page"':'',act=S.clients.filter(c=>!c.paused),pz=S.clients.filter(c=>c.paused),np=problems().length;
- const li=c=>{const[k,ic,w]=cstat(c);return `<li><a class="cn" href="${cref(c.id)}"${ui.view==='client'&&ui.cid===c.id?' aria-current="page"':''}>${I(ic,'s-'+k)}<span class="cnm">${esc(c.name)}</span><span class="cst s-${k}">${w}</span></a></li>`};
+ const li=c=>{const[k,ic,w]=cstat(c);return `<li><a class="cn" href="${cref(c.id)}"${ui.view==='client'&&ui.cid===c.id?' aria-current="page"':''}>${I(ic,'s-'+k)}<span class="cnm">${esc(c.name)}</span><span class="cst s-${k}">${k==='ok'&&c.upload_by?'Due '+shortDay(c.upload_by):w}</span></a></li>`};
  put($('nav'),`<li><a class="nv" href="${href('upload')}"${cur('upload')}>${I('upload')}Upload reports${files.size?`<span class="nc">${plural(files.size,'file')}</span>`:''}</a></li>`+
   `<li class="ncl"><span class="nh" id="nav-cl">${I('users')}Clients${act.length?`<span class="nc">${act.length}</span>`:''}</span>`+
   (act.length?`<ul class="cls" aria-labelledby="nav-cl">${act.map(li).join('')}</ul>`:'')+
@@ -361,16 +378,26 @@ function renderBanner(){let h='';const sp=S&&S.settings_problem,box=(t,body,cls=
  else if(statusErr)h=box('Reddit Tracker has a problem',`<p class="nb">${esc(statusErr)} This page tries again by itself.</p>`);
  if(sp&&!needLink)h+=`<section class="card pad"><b class="bad-t">Reddit Tracker's settings file can't be read</b><p>${esc(sp.message)}</p>`+
   (sp.backup?`<p class="small muted">Last good copy: <code>${esc(sp.backup)}</code></p>`:'')+`<div class="ch">${B('restore','Restore the last good copy','','primary')}</div></section>`;
- else if(signin&&S)h+=box((signin.purpose==='pick'?'Choose the Sheet':'Finish signing in')+' in the Google tab that just opened',
+ if(!sp&&signin&&S)h+=box((signin.purpose==='pick'?'Choose the Sheet':'Finish signing in')+' in the Google tab that just opened',
   `<div class="nb acts">${signin.url?A(signin.url,'Open Google sign-in','btn primary sm'):''}${B('paste',"Didn't work? Paste the address instead",'','sm link')+B('signincancel','Cancel','',Q)}</div>`,'info',SPIN);
+ if(S&&!sp&&!needLink&&S.database){const d=S.database,k=d.copy;
+  h+=`<section class="card pad"><b class="bad-t">${d.problem==='damaged'?'The file with your numbers was damaged':'The file with your numbers is gone'}</b>`+
+   `<p>Reddit Tracker started an empty one${d.problem==='damaged'?' and kept the damaged one':''}. Nothing in your Google Sheets is removed because of this.</p>`+
+   `<p>${k?`The last good copy is from ${esc(madeAt(k.at))}: ${copyText(k)}. After putting it back, drop the newest downloads again.`:"There's no earlier copy on this computer. If you saved a backup file, open it now."}</p>`+
+   `<div class="ch">${k?B('putback','Put back the last copy',String(k.id),'primary',` value="${esc(k.at)}"`):''}${B('openbackup','Open a backup file','',k?'':'primary')}${B('carryon','Start without it','','quiet')}</div></section>`}
+ // Set up already, but Google ended the sign-in (or it was signed out): said on every page, before the next import
+ else if(S&&!sp&&!needLink&&!S.google.signed_in&&(!S.first_run||ui.view==='sheets')){const g=S.google;
+  h+=box(!g.configured?NO(g):g.problem==='rejected'?'Google needs you to sign in again':"You're not signed in to Google",
+   `<p class="nb">${GS(g,'Sign in to keep your Google Sheets updating.')}${g.configured?' You can still import: the Sheets update after you sign in.':''}</p>`+(g.configured?`<div class="ch">${B('signin',SI(g),'','sm primary')}</div>`:''))}
  put($('banner'),h)}
 
-function renderStart(){const g=S.google,el=$('start'),show=!g.signed_in||S.first_run;el.hidden=!show;if(!show)return put(el,'');
+function renderStart(){const g=S.google,el=$('start'),show=!!S.first_run&&!S.database;el.hidden=!show;if(!show)return put(el,'');
  const n=S.clients.length,st=[g.signed_in,n>0,!S.first_run],cur=st.indexOf(false);
  const step=(i,t,body,btn)=>`<li class="step ${st[i]?'done':i===cur?'cur':'todo'}"><span class="sn">${st[i]?I('check'):i+1}</span><div><h3>${t}</h3><p class="sd">${body}</p></div>${st[i]||!btn?'':`<div class="acts">${btn}</div>`}</li>`;
  put(el,`<h2>Getting started</h2><ol class="steps">`+step(0,'Sign in with Google',GS(g,'Reddit Tracker only sees the Sheets it makes or you choose.'),g.configured&&B('signin',SI(g),'','primary'))+
   step(1,'Add your first client',n?`${plural(n,'client')} added.`:'Type their Reddit username or paste their profile link.',B('add',I('plus')+'Add client','',cur===1?'primary':''))+
-  step(2,'Drop the three Reddit Pro downloads in the box below',`Posts, Comments and Account. <a href="${href('howto')}">How to download them</a>.`)+'</ol>')}
+  step(2,'Drop the three Reddit Pro downloads in the box below',`Posts, Comments and Account. <a href="${href('howto')}">How to download them</a>.`)+'</ol>'+
+  (n?'':`<p class="small muted sold">Used Reddit Tracker on another computer? ${B('openbackup','Open your backup file','','sm link')}</p>`))}
 
 function renderFiles(){const line=note||prevErr?`<p class="fnote">${prevErr?`<span class="bad-t">${esc(prevErr)}</span> `:''}${esc(note)}</p>`:'';
  if(!files.size)return put($('files'),line);
@@ -403,10 +430,16 @@ function question(g){const f=g[0],k=f.report,rep=KINDS[k]||'',many=g.length>1,v=
  return `<li class="q${bad?' bad':''}">${I(bad?'alert':ic,'qi')}<div><h3>${esc(t)}</h3><p class="qf">${g.map(x=>esc(x.name)).join(', ')}</p>`+
   `${msg?`<p class="qm">${esc(msg)}</p>`:''}<div class="ch">${acts}</div></div></li>`}
 function renderReceipt(){const r=receipt;put($('receipt'),r?`<section class="card rc"><div class="rch">${I('done','okc')}<h2>Imported ${plural(r.n,'file')} · ${esc(when(r.at))}</h2>`+
- B('receiptx',I('x'),'',Q,' aria-label="Close"')+'</div>'+r.lines.map(x=>`<div><b>${esc(x.name)}</b><ul>${x.lines.map(l=>`<li>${esc(l)}</li>`).join('')}</ul></div>`).join('')+
+ B('receiptx',I('x'),'',Q,' aria-label="Close"')+'</div>'+r.lines.map(x=>`<div><b>${esc(x.name)}</b><ul>${x.lines.map(l=>`<li>${esc(l)}</li>`).join('')+(x.missing||[]).map(l=>`<li class="warn-t">${esc(l)}</li>`).join('')}</ul></div>`).join('')+
  r.more.map(m=>`<p class="muted">${esc(m)}</p>`).join('')+'</section>':'')}
-// Upload view: one row per client that has dropped files
-function renderByClient(){const cs=plan&&!checking?S.clients.filter(c=>!c.paused&&hasFiles(c)):[];
+// Upload view: one row per client that has dropped files; before any are dropped, who is due when
+function renderDue(){if(S.first_run)return put($('byclient'),'');const by=c=>c.upload_by||'',
+  cs=S.clients.filter(c=>!c.paused).sort((a,b)=>by(a)<by(b)?-1:by(a)>by(b)?1:0);
+ put($('byclient'),cs.length?`<section class="card" aria-labelledby="due-h"><div class="ph"><h2 id="due-h">Next uploads</h2></div><ul class="byc due">${cs.map(c=>{
+  const n=overdue(c),w=!c.upload_by||n>=0,t=!c.upload_by?'Needs files':n>0?`Overdue since ${dueDay(c.upload_by)}`:n===0?'Due today':'Upload by '+dueDay(c.upload_by),
+   m=(c.missing||[]).filter(x=>x.level==='redo');
+  return `<li><div class="dueh"><a href="${cref(c.id)}">${esc(c.name)}</a><span class="st ${w?'s-warn':'muted'}">${w?I('alert'):''}${esc(t)}</span></div>${m.map(x=>`<p class="small warn-t">${esc(x.text)}</p>`).join('')}</li>`}).join('')}</ul></section>`:'')}
+function renderByClient(){if(!files.size)return renderDue();const cs=plan&&!checking?S.clients.filter(c=>!c.paused&&hasFiles(c)):[];
  put($('byclient'),cs.length?`<section class="card" aria-labelledby="byc-h"><div class="ph"><h2 id="byc-h">By client</h2></div><ul class="byc">${cs.map(c=>
   `<li><a href="${cref(c.id)}">${esc(c.name)}</a> <span class="un">u/${esc(c.username)}</span><div class="bcc">${K3.map(k=>cell(c,k)).join('')}</div>${notes(c,{state:'none'})}</li>`).join('')}</ul></section>`:'')}
 function cell(c,k){const old=olderFiles(c.id,k),f=slotFile(c.id,k)||old.shift();let cls,ic,lab,meta;
@@ -414,23 +447,26 @@ function cell(c,k){const old=olderFiles(c.id,k),f=slotFile(c.id,k)||old.shift();
  else{const d=c.last&&c.last[k],n=d?daysAgo(d):0;cls=d?'done':'never';ic=d?'done':'circle';lab=d?'Last: '+dayLabel(d):'Never';meta=n>1?n+' days ago':d?'':'No upload yet'}
  if(old.length)meta+=` · +${plural(old.length,'older download')}`;
  return `<div class="cell ${cls}"><span class="lab">${KINDS[k]}</span>${I(ic)}<span><span class="cl">${esc(lab)}</span>${meta?`<span class="cm">${esc(meta)}</span>`:''}</span></div>`}
-function notes(c,sh){const out=[],r=c.comment_reach;
+function notes(c,sh,own){const out=[],n=overdue(c);
+ if(own&&!c.paused){if(c.upload_by&&!K3.some(k=>slotFile(c.id,k)))out.push([n>=0?'warn':'info',dueText(c)]);
+  for(const m of c.missing||[])out.push([m.level==='redo'?'warn':'info',m.text])}
  for(const k of K3){const f=slotFile(c.id,k);if(!f)continue;
-  for(const w of f.warnings||[])out.push([w.level==='redo'?'warn':'info',`${KINDS[k]}: ${w.text}`]);if(f.evidence)out.push(['info',`${KINDS[k]}: ${f.evidence}`])}
- if(r!=null&&r<30&&!slotFile(c.id,'comment'))out.push(['info',`Comments only reach back ${r} days: upload again within ${r} days to keep every one.`]);
+  for(const w of f.warnings||[])out.push([w.level==='note'?'info':'warn',`${KINDS[k]}: ${w.text}`]);if(f.evidence)out.push(['info',`${KINDS[k]}: ${f.evidence}`])}
  if(sh.state==='problem'&&sh.message)out.push(['bad','Google Sheet: '+sh.message]);
  return out.length?`<ul class="notes">${out.map(([k,t])=>`<li class="${k}-t">${I(k==='info'?'info':'alert')}<span>${esc(t)}</span></li>`).join('')}</ul>`:''}
 function nextStep(c,k){const f=slotFile(c.id,k)||olderFiles(c.id,k)[0],d=c.last&&c.last[k],up=`<a href="${href('upload')}">Upload reports</a>`;
  if(c.paused)return 'Paused: new files are set aside until you resume.';
  if(f)return redo(f)?`Download this report again, then drop it on ${up}.`:'Ready: press Import at the bottom of the page.';
  if(!d)return `Download the ${KINDS[k]} report from Reddit Pro and drop it on ${up}.`;
- return daysAgo(d)>=DUE?`Time for a new one: drop a fresh download on ${up}.`:'Nothing to do yet. Drop a new download any time.'}
+ if(k==='account'&&(c.missing||[]).some(m=>m.level==='redo'))return `Download it again with Past year chosen, then drop it on ${up}.`;
+ return stale(k,d)||c.lost_after&&daysAgo(c.lost_after)>=0&&daysAgo(d)>LAG[k]?`Time for a new one: drop a fresh download on ${up}.`:'Nothing to do yet.'}
 function chooseHint(){return 'Google will ask you to allow access again, then show your Sheets.'+(S.app.remote?' Choose Sheet uses the same copy-and-paste step.':'')}
 function sheetStart(t){if(!S.google.configured)return `<span class="cm">${NO(S.google)}.</span>`;
  const c=B('choosesheet','Choose Sheet',t),n=B('newsheet',I('plus')+'Make a new Sheet',t);return S.app.remote?n+c:c+n}
 function fixBtn(t,sh){switch(sh.fix){
  case 'choose':return sh.id?B('choosesheet','Choose Sheet again',t,'sm',` data-file="${esc(sh.id)}"`)+B('choosesheet','Choose a different Sheet',t,'sm link'):B('choosesheet','Choose Sheet',t);
  case 'signin':return S.google.configured?B('signin','Sign in again'):'';case 'retry':return B('check','Try again',t);case 'replace':return B('usesheet',"Keep the Sheet's numbers",t,'sm primary')+B('replace',"Use this computer's numbers",t,'sm caution');
+ case 'tab':return B('check','Try again',t)+B('choosesheet','Choose a different Sheet',t,'sm link');
  case 'new':return B('newsheet','Make a new Sheet',t);default:return ''}}
 function sheetCell(t,sh){if(!sh||!sh.id||sh.state==='none')return `<span class="cm">No Sheet yet</span><span class="acts">${sheetStart(t)}</span>`;
  const open=sh.url?A(sh.url,'Open Sheet'):'',fix=fixBtn(t,sh),acts=fix?`<span class="acts">${fix}</span>`:'';
@@ -449,7 +485,7 @@ function renderClient(){const el=$('v-client');if(ui.view!=='client')return;cons
   `<div class="acts">${B('edit',I('edit')+'Edit',ci,'',` aria-label="Edit ${esc(c.name)}"`)}${c.paused?B('resume','Resume',ci,'primary'):B('pause',I('pause')+'Pause',ci,'')}</div></header>`;
  if(c.paused)h+=`<div class="notice info">${I('pause')}<div><b>${esc(c.name)} is paused</b><p class="nb">Their files are set aside and their Sheet doesn't update until you resume.</p></div></div>`;
  h+=`<section class="card" aria-labelledby="rep-h"><div class="ph"><h2 id="rep-h">Reports</h2><a class="btn sm" href="${href('upload')}">${I('upload')}Upload reports</a></div>`+
-  `<ul class="rl">${K3.map(k=>`<li>${cell(c,k)}<p class="nx">${nextStep(c,k)}</p></li>`).join('')}</ul>${notes(c,{state:'none'})}</section>`;
+  `<ul class="rl">${K3.map(k=>`<li>${cell(c,k)}<p class="nx">${nextStep(c,k)}</p></li>`).join('')}</ul>${notes(c,{state:'none'},1)}</section>`;
  const more=sh.id?`<div class="acts more">${(sh.fix==='choose'?'':B('choosesheet','Choose another Sheet',ci,Q))+B('newsheet','Make a new Sheet',ci,Q)+B('stopsheet','Stop using this Sheet',ci,Q)}</div>`:'';
  h+=`<section class="card" aria-labelledby="sh-h"><div class="ph"><h2 id="sh-h">Google Sheet</h2></div><div class="pad">`+(sh.id?`<p class="sht">${esc(sh.title||'Google Sheet')}</p>`:'')+
   `<div class="shc">${sheetCell(ci,sh)}</div>`+(sh.state==='problem'&&sh.message?`<p class="small bad-t" style="margin-top:10px">${esc(sh.message)}</p>`:'')+
@@ -464,11 +500,9 @@ function updText(){const j=S.sheets;return (j.running?`<p class="muted">Updating
   (j.next_retry_at&&!j.running?`<p class="muted">Trying again by itself at ${esc(when(j.next_retry_at))}.</p>`:'')}
 const updOk=()=>S.google.signed_in&&cards().length&&!S.sheets.running?'':' disabled';
 const srow=(k,v,x)=>`<li class="srow"><div class="sk">${k}</div><div class="sv">${v}</div>${x?`<div class="sx">${x}</div>`:''}</li>`;
-function renderSheets(){if(ui.view!=='sheets')return;const g=S.google,pr=problems().length;
+function renderSheets(){if(ui.view!=='sheets')return;const pr=problems().length;
  let h=`<header class="vh"><div><h1 tabindex="-1">Google Sheets</h1><p class="lede">Your Google Sheets update by themselves after every import.</p></div>`+
   `<div class="acts">${B('update',pr?'Try again':'Update Google Sheets now','',pr?'primary':'',updOk())}</div></header>`;
- if(g.configured&&!g.signed_in&&!signin)h+=`<div class="notice">${I('alert')}<div><b>${GS(g,'Not signed in to Google.')}</b><div class="ch">${B('signin',SI(g),'','sm primary')}</div></div></div>`;
- else if(!g.configured)h+=`<div class="notice">${I('alert')}<div><p>${NOG(g)}</p></div></div>`;
  const u=updText();if(u)h+=`<div class="card pad">${u}</div>`;
  h+=`<section class="card" aria-labelledby="cs-h"><div class="ph"><h2 id="cs-h">Client Sheets</h2>${B('add',I('plus')+'Add client','','sm')}</div>`+
   (S.clients.length?`<ul class="sl">${S.clients.map(c=>{const sh=c.sheet||{state:'none'};
@@ -478,6 +512,12 @@ function renderSheets(){if(ui.view!=='sheets')return;const g=S.google,pr=problem
  h+=`<section class="card" aria-label="All clients Sheet"><ul class="sl">${allRow(srow)}</ul></section>`;
  put($('v-sheets'),h)}
 
+const madeAt=iso=>(new Date(iso).toDateString()===new Date().toDateString()?'today at ':'')+when(iso);
+const copyText=x=>`${x.items.toLocaleString('en-GB')} posts and comments${x.newest?', up to '+shortDay(x.newest):''}`;
+// The copies are listed when Settings opens, and again after anything that makes or removes one
+async function loadCopies(){const k=S.last_import&&S.last_import.at||'-';if(copiesKey===k)return;copiesKey=k;
+ try{copies=(await api('/api/backups')).copies}catch(e){copiesKey='';return}  // asked again at the next change of the page
+ renderSettings()}
 function renderSettings(){if(ui.view!=='settings')return;const g=S.google,a=S.app,R=S.report,row=srow;
  const acct=row('Google account',`<p>${GS(g,'Not signed in.')}</p>`,
   !g.configured?'':g.signed_in?B('signout','Sign out')+B('removeaccess','Sign out and remove access','',Q)+B('switch','Use a different account','',Q):B('signin',SI(g),'','sm primary'));
@@ -488,8 +528,16 @@ function renderSettings(){if(ui.view!=='settings')return;const g=S.google,a=S.ap
   (a.links||[]).map(l=>`<div class="lnk"><input type="text" readonly value="${esc(l)}" aria-label="Link for other devices">${B('copy','Copy','','sm',` value="${esc(l)}"`)}</div>`).join('')
   :`<p>Start Reddit Tracker with <code>--network</code>, or install it on a Raspberry Pi. The README shows how.</p>`,
   a.network?B('newlink','Make a new link','',Q):'');
+ loadCopies();
+ const back=row('Backup file',`<p>Save one file with all your clients and numbers, and keep it somewhere else, like a USB stick or your Google Drive. If this computer breaks, open it on a new one.</p>`+
+  `<p class="small muted">Your Google sign-in isn't in it. Client names are, so keep it private.</p>`,
+  `<a class="btn sm" href="/api/backup-file" download>Save a backup file</a>`+B('openbackup','Open a backup file','',Q));
+ const cp=x=>`<li><span><b>${esc(madeAt(x.at).replace(/^t/,'T'))}</b> <span class="muted">${copyText(x)}</span></span>${B('putback','Put back',String(x.id),'sm',` value="${esc(x.at)}"`)}</li>`;
+ const undo=row('Undo an import',`<p>Reddit Tracker makes a copy of your numbers before every import. Put one back to undo everything imported after it.</p>`+
+  (!copies?'<p class="small muted">Looking for copies…</p>':!copies.length?'<p class="small muted">No copies yet: the first one is made at your first import.</p>':
+   `<ul class="cps">${copies.slice(0,3).map(cp).join('')}</ul>`+(copies.length>3?`<details><summary>Older copies (${copies.length-3})</summary><ul class="cps">${copies.slice(3).map(cp).join('')}</ul></details>`:'')));
  const data=row('Data folder',`<code>${esc(a.data_dir)}</code><p class="small muted">Everything Reddit Tracker saves is kept here. Version ${esc(a.version)}.</p>`);
- put($('v-settings'),`<header class="vh"><div><h1 tabindex="-1">Settings</h1></div></header><section class="card" aria-label="Settings"><ul class="sl">${acct+tpl+allRow(row)+upd+dev+data}</ul></section>`)}
+ put($('v-settings'),`<header class="vh"><div><h1 tabindex="-1">Settings</h1></div></header><section class="card" aria-label="Settings"><ul class="sl">${acct+tpl+allRow(row)+upd+back+undo+dev+data}</ul></section>`)}
 
 function renderBar(){const b=$('bar');if(!S||S.settings_problem||needLink){b.hidden=true;return pad()}
  const j=S.sheets,g=S.google,L=live(),rd=L.filter(f=>f.import),pr=problems();let ic='',t='',sub='',acts='',list='',pct=null;const P=(s,k)=>sub+=`<p class="bs${k?` ${k}-t`:''}">${esc(s)}</p>`;
@@ -514,8 +562,9 @@ function renderBar(){const b=$('bar');if(!S||S.settings_problem||needLink){b.hid
 function pad(){const b=$('bar');$('main').style.paddingBottom=b.hidden?'':b.offsetHeight+24+'px'}
 if(window.ResizeObserver)new ResizeObserver(pad).observe($('bar'));
 
-async function sniff(f){try{const head=(await f.slice(0,2048).text()).split(/\r?\n/)[0];return /Date/.test(head)&&/(Post Published Date|Comment Published Date|Followers)/.test(head)}catch(e){return false}}
-async function addFiles(list){const notes=[];let other=0,added=0,dup=0,total=0;for(const x of files.values())total+=x.size;
+async function sniff(f){try{const head=(await f.slice(0,2048).text()).split(/\r?\n/)[0];return /Date/.test(head)&&/(Post Published Date|Comment Published Date|Followers|Upvotes|Permalink|Post Title)/.test(head)}catch(e){return false}}
+async function addFiles(list){const saved=[...list].find(f=>/\.rtbackup$/i.test(f.name));if(saved)return openBackup(saved);
+ const notes=[];let other=0,added=0,dup=0,total=0;for(const x of files.values())total+=x.size;
  for(const f of [...list].sort((a,b)=>b.lastModified-a.lastModified)){
   if(/\.(xlsx|xls|numbers)$/i.test(f.name)){if(REPORTISH.test(f.name))notes.push(`“${f.name}” is a spreadsheet, not the CSV file Reddit gives you. Download the CSV again from Reddit Pro.`);else other++;continue}
   if(!/\.csv$/i.test(f.name)){other++;continue}
@@ -640,6 +689,16 @@ function pasteDialog(){const u=signin&&signin.url;openDlg('paste',form('Finish s
   if(lastAt===before){toast(r.picked_title?`Chose “${r.picked_title}”.`:"You're signed in with Google.");const a=after;after=null;if(a)a()}}
  catch(e){pasting=0;fieldMsg('f-url',e.message,'bad');$('f-url').focus()}})}
 
+// After a loss the Sheet's extra rows are wanted, after an undo they're what was undone: only the person knows
+const askText=()=>"If a Sheet holds more than this copy, it isn't changed until you choose on the client's page"+(S.all_sheet&&S.all_sheet.id?' (for the Sheet with all clients: on the Google Sheets page)':'')+": Keep the Sheet's numbers brings the rest back, Use this computer's numbers removes it there too.";
+const putBackText=r=>'Done. '+(r.sheets==='not_signed_in'?'Sign in with Google to update your Sheets. ':'')+askText();
+function putBackDone(r){copiesKey='';if(r){receipt=null;if(files.size)schedulePreview()}render()}
+async function openBackup(f){let r;toast('Reading the backup file…','info',0);
+ try{r=await api('/api/backups/open',f)}catch(e){return toast(e.message,'bad',0)}
+ hideToast();const n=r.clients.length,has=S.clients.length;
+ confirmDlg('Use this backup?',`It was made ${r.made_at?madeAt(r.made_at):'earlier'} and holds ${plural(n,'client')}${n?` (${r.clients.slice(0,6).join(', ')}${n>6?', …':''})`:''} and ${copyText(r)}.`+
+  (has?' It replaces all clients and numbers on this computer. The numbers you have now are copied first.':''),'Use this backup',async()=>putBackDone(await act('/api/backups/open?use=1',f,putBackText)),!!has)}
+
 // data-id: a client id, file ids, or a Sheet target ('all' = the All clients Sheet)
 const ACTS={
  signin:()=>startGoogle('signin'),
@@ -659,8 +718,8 @@ const ACTS={
  choosesheet:(i,v,b)=>{if(dlg.open)dlg.close();startGoogle('pick',i,b.dataset.file)},
  newsheet:i=>{if(dlg.open)dlg.close();newSheet(i)},
  check:i=>act('/api/sheets/check',{target:i}),
- usesheet:i=>confirmDlg("Keep the Sheet's numbers?","Reddit Tracker copies the numbers in this Sheet onto this computer, then keeps the Sheet up to date as usual. Nothing already on this computer is replaced.","Keep the Sheet's numbers",()=>act('/api/sheets/use-sheet',{target:i},"Copying the Sheet's numbers now.")),
- replace:i=>confirmDlg("Use this computer's numbers?","Reddit Tracker overwrites the Sheet with only the numbers on this computer. Rows that are only in the Sheet are removed.","Use this computer's numbers",()=>act('/api/sheets/replace-anyway',{target:i},'Replacing the rows now.'),true),
+ usesheet:i=>confirmDlg("Keep the Sheet's numbers?","Reddit Tracker copies the numbers in this Sheet onto this computer, then keeps the Sheet up to date as usual. Nothing on this computer is lost.","Keep the Sheet's numbers",async()=>{await act('/api/sheets/use-sheet',{target:i},"Copying the Sheet's numbers now.");copiesKey='';render()}),
+ replace:i=>confirmDlg("Use this computer's numbers?","Reddit Tracker overwrites the Sheet with only the numbers on this computer. Rows that are only in the Sheet are removed for good.","Use this computer's numbers",()=>act('/api/sheets/replace-anyway',{target:i},r=>r.sheets==='not_signed_in'?'Sign in with Google first. The rows are replaced after that.':'Replacing the rows now.'),true),
  stopsheet:i=>confirmDlg('Stop updating this Sheet?','It keeps its last numbers. You can choose it again later.','Stop using it',()=>act('/api/sheets/stop',{target:i},"That Sheet won't be updated any more.")),
  update:()=>act('/api/sheets/update',{},r=>SHEETS[r.sheets]||SHEETS.started),
  report:openReport,reptpl:reportDialog,repdef:()=>setReport(null),repoff:()=>setReport(''),
@@ -669,6 +728,10 @@ const ACTS={
   if(r&&S.app.remote&&r.links&&r.links[0])location.href=r.links[0]}),
  paste:pasteDialog,signincancel:()=>{signin=after=null;render()},recheck:preview,
  restore:()=>act('/api/settings/restore',{},'Restored.'),
+ putback:(i,v)=>confirmDlg(`Put back the copy from ${madeAt(v)}?`,"Everything imported after it goes from this computer. The numbers you have now are copied first, so you can undo this too. Your clients stay as they are. "+askText(),
+  'Put it back',async()=>putBackDone(await act('/api/backups/put-back',{id:+i},putBackText))),
+ carryon:()=>confirmDlg('Start without your earlier numbers?',S.database&&S.database.copy?'You can still put back a copy later, in Settings.':'If you find a backup file later, you can open it in Settings.','Start without them',()=>act('/api/backups/carry-on',{},'OK. Drop your newest downloads to begin.')),
+ openbackup:()=>{const p=document.createElement('input');p.type='file';p.accept='.rtbackup';p.onchange=()=>p.files[0]&&openBackup(p.files[0]);p.click()},
  import:doImport,
  receiptx:()=>{receipt=null;render()},barx:()=>{barHide=true;renderBar()},
  paused:()=>{ui.paused=!ui.paused;renderNav(true)},
@@ -681,10 +744,10 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');
 const DS='https://datastudio.google.com/reporting/';
 function demo(k){const D=n=>new Date(Date.now()-n*864e5).toLocaleDateString('en-CA'),T=m=>new Date(Date.now()-m*6e4).toISOString();
  const sh=(n,state,o)=>({id:'s-'+n,title:'Reddit Tracker - '+n,url:'https://docs.google.com/',state,updated_at:T(42),report:{url:null},...o});
- const cl=(n,o)=>{const u=n.replace(' ','_');return{id:u,name:n,username:u,last:{post:D(4),comment:D(4),account:D(5)},username_locked:true,sheet:sh(n,'ok'),...o}};
- const s={app:{version:'1.0.0',data_dir:'~/Library/Application Support/Reddit Tracker'},google:{configured:true,signed_in:true,email:'agency@example.com'},
-  clients:[cl('Acme Jane',{comment_reach:21,sheet:sh('Acme Jane','ok',{report:{url:DS+'acme-demo'}})}),cl('Bolt Bikes',{last:{post:D(20),comment:D(20),account:D(21)}}),
-   cl('Cedar Cafe',{last:{},username_locked:false,sheet:{state:'none',fix:'choose',report:null}}),cl('Dune Divers',{paused:true})],
+ const cl=(n,o)=>{const u=n.replace(' ','_');return{id:u,name:n,username:u,last:{post:D(4),comment:D(4),account:D(5)},username_locked:true,upload_by:D(-3),lost_after:null,missing:[],sheet:sh(n,'ok'),...o}};
+ const s={app:{version:'1.1.0',data_dir:'~/Library/Application Support/Reddit Tracker'},google:{configured:true,signed_in:true,email:'agency@example.com'},
+  clients:[cl('Acme Jane',{lost_after:D(-9),missing:[{level:'lost',text:"Some comments posted between Tue 10 Nov and Thu 26 Nov may be missing: Reddit's file only lists the newest 100, and these weren't in any upload on this computer. Uploading every week prevents this."}],sheet:sh('Acme Jane','ok',{report:{url:DS+'acme-demo'}})}),cl('Bolt Bikes',{last:{post:D(20),comment:D(20),account:D(21)},upload_by:D(13),lost_after:D(2),missing:[{level:'redo',text:'7 days of Account numbers are missing (Mon 9 Nov – Sun 15 Nov). Download the Account report again with Past year chosen, and drop it here.'}]}),
+   cl('Cedar Cafe',{last:{},upload_by:null,username_locked:false,sheet:{state:'none',fix:'choose',report:null}}),cl('Dune Divers',{paused:true})],
   all_sheet:sh('All clients','ok',{report:undefined}),sheets:{finished_at:T(42)},report:{id:'demo-template',url:DS+'demo-template',is_default:true}},g=s.google,c=s.clients;
  if(k==='firstrun'){g.signed_in=false;s.clients=[];s.all_sheet=null;s.first_run=true}
  if(k==='signedout'){Object.assign(g,{signed_in:false,problem:'rejected'});s.sheets.pending=true;for(const x of c.slice(0,2))Object.assign(x.sheet,{state:'waiting',fix:'signin',message:'Waiting for you to sign in again.'})}
@@ -693,6 +756,7 @@ function demo(k){const D=n=>new Date(Date.now()-n*864e5).toLocaleDateString('en-
    .forEach((x,i)=>{const[code,fix,...m]=x.split(' ');c[i].sheet=sh(c[i].name,'problem',{code,fix:fix==='-'?null:fix,message:m.join(' ')})})}
  if(k==='running'){s.sheets={running:true,done:2,total:4};c[1].sheet.state='writing';c[2].sheet=sh('Cedar Cafe','waiting',{updated_at:null})}
  if(k==='remote'){Object.assign(s.app,{remote:true,network:true,links:['http://raspberrypi.local:8765/?key=demo-key']});g.signed_in=false;s.report={id:null,url:null,is_default:false}}
+ if(k==='lost')s.database={problem:'damaged',copy:{id:7,at:T(9e3),items:1240,days:380,newest:D(7)}};
  if(k==='broken')s.settings_problem={message:'The settings file is damaged.',backup:'backups/settings.last-saved.json'};
  return s}
 const DEMO_FILES=[['Acme_Jane','ready','Acme_Jane','post','38 posts, downloaded today'],
@@ -710,6 +774,7 @@ function demoPlan(picks={}){const sl={},fs=DEMO_FILES.map(([name,status,c,report
 async function demoApi(path,body){await new Promise(r=>setTimeout(r,120));const p={};
  if(path==='/api/files/preview'){for(const f of body.files)if(f.client)p[f.id]=f.client;return demoPlan(p)}
  if(path==='/api/files/import')return{files:body.files.map(f=>({...f,status:'ready',import:true})),imported:body.files.length,receipt:[{name:'Acme Jane',lines:['38 posts (2 new)','Account numbers up to yesterday']}],sheets:'started'};
+ if(path==='/api/backups')return{copies:[1,8,15,22,29].map((n,i)=>({id:9-i,at:new Date(Date.now()-n*864e5).toISOString(),items:1240-i*60,days:380-i*7,newest:new Date(Date.now()-(n+7)*864e5).toLocaleDateString('en-CA')}))};
  if(path==='/api/report'){const url=DS+'create?c.reportId=demo',c=client(body.client);if(c&&c.sheet&&c.sheet.report)c.sheet.report.url=url;return{url}}
  if(path==='/api/settings/report'){const l=body.link;S.report=l===null?{id:'demo-template',url:DS+'demo-template',is_default:true}:l===''?{id:null,url:null,is_default:false}:{id:'own',url:l,is_default:false};return{report:S.report}}
  return path==='/api/status'?S:{client:{id:'new',name:body.name||body.username},sheets:'started',sheet:{title:'Reddit Tracker - Demo'}}}

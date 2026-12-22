@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import csv
+import datetime as dt
 import io
+import os
 import sqlite3
 import sys
 import tempfile
@@ -285,31 +287,31 @@ class Tables(StoreCase):
         bolt = b.client("c-2", "Bolt Bikes", "bolt_bikes", sheet_id="SHEET_B")
         cedar = b.client("c-3", "Cedar Lane", "cedar_lane", paused=True, sheet_id="SHEET_C")
         data = {"clients": [acme, bolt, cedar], "all_sheet": {"id": "SHEET_ALL", "title": "All"}}
-        targets = store.sheet_targets(self.con, data)  # their tables are read later, one Sheet at a time
+        targets = store.sheet_targets(data)  # their tables are read later, one Sheet at a time
         self.assertEqual(targets, [
             # the paused client's 2 comments may leave the All clients Sheet
             {"key": "all", "name": "All clients", "sheet_id": "SHEET_ALL", "users": {"acme_jane", "bolt_bikes"},
-             "allow_drop": 2},
-            {"key": "c-1", "name": "Acme Jane", "sheet_id": "SHEET_A", "users": {"acme_jane"}, "allow_drop": 0},
-            {"key": "c-2", "name": "Bolt Bikes", "sheet_id": "SHEET_B", "users": {"bolt_bikes"}, "allow_drop": 0}])
+             },
+            {"key": "c-1", "name": "Acme Jane", "sheet_id": "SHEET_A", "users": {"acme_jane"}},
+            {"key": "c-2", "name": "Bolt Bikes", "sheet_id": "SHEET_B", "users": {"bolt_bikes"}}])
         self.assertEqual({r[1] for r in self.tables(targets[0]["users"])["content"][1:]}, {"acme_jane", "bolt_bikes"})
         # a Sheet shared with another client (even a paused one), or the All clients Sheet itself, is left out
         shared = {"clients": [acme, bolt, {**cedar, "sheet_id": "SHEET_B"}], "all_sheet": {"id": "SHEET_A"}}
-        self.assertEqual([t["key"] for t in store.sheet_targets(self.con, shared)], ["all"])
+        self.assertEqual([t["key"] for t in store.sheet_targets(shared)], ["all"])
         # no All clients Sheet: only the clients' own; a client without a Sheet has no target
         alone = {"clients": [acme, {**bolt, "sheet_id": None}], "all_sheet": None}
-        self.assertEqual([t["key"] for t in store.sheet_targets(self.con, alone)], ["c-1"])
+        self.assertEqual([t["key"] for t in store.sheet_targets(alone)], ["c-1"])
         # no Sheet chosen yet: nothing is read (the Sheets job can say "nothing to do" at once)
         asked = []
         self.con.set_trace_callback(asked.append)
         no_sheet = {"clients": [{**acme, "sheet_id": None}, {**bolt, "sheet_id": None}], "all_sheet": None}
-        self.assertEqual(store.sheet_targets(self.con, no_sheet), [])
+        self.assertEqual(store.sheet_targets(no_sheet), [])
         self.con.set_trace_callback(None)
         self.assertEqual(asked, [])
         # nobody active: nothing is written (the All clients Sheet keeps its rows)
         paused = {"clients": [{**acme, "paused": True}, cedar], "all_sheet": {"id": "SHEET_ALL"}}
-        self.assertEqual(store.sheet_targets(self.con, paused), [])
-        self.assertEqual(store.sheet_targets(self.con, {"clients": [], "all_sheet": {"id": "SHEET_ALL"}}), [])
+        self.assertEqual(store.sheet_targets(paused), [])
+        self.assertEqual(store.sheet_targets({"clients": [], "all_sheet": {"id": "SHEET_ALL"}}), [])
 
     def test_export_csv_never_makes_formulas(self):
         table = [["title", "views", "age"], ["=HYPERLINK(\"x\")", 1800.0, -3], ["+1", None, 0], ["-x", 2, 1],
@@ -368,15 +370,39 @@ class Database(StoreCase):
         self.addCleanup(again.close)
         self.assertEqual(again.execute("SELECT COUNT(*) FROM account_daily").fetchone()[0], 0)
 
-    def test_backups_keep_the_newest_five(self):
+    def test_which_copies_are_kept(self):
         self.load(b.ACCOUNT_CSV)
         folder = self.dir / "backups"
         made = [store.backup_db(self.con, folder) for _ in range(7)]
         self.assertEqual([p.name for p in made], [f"reddit-before-import.{n}.db" for n in range(1, 8)])
-        self.assertEqual(sorted(p.name for p in folder.iterdir()), [f"reddit-before-import.{n}.db" for n in range(3, 8)])
+        # the newest five, and the first one of this week
+        self.assertEqual(sorted(p.name for p in folder.iterdir()),
+                         [f"reddit-before-import.{n}.db" for n in (1, 3, 4, 5, 6, 7)])
         copy = sqlite3.connect(str(made[-1]))
         self.addCleanup(copy.close)
         self.assertEqual(copy.execute("SELECT COUNT(*) FROM account_daily").fetchone()[0], 2)
+        # a copy every day for two years: the newest 5, the first of each of 8 weeks and of each of 12 months
+        first = dt.date(2026, 1, 1)
+        for p in folder.iterdir():
+            p.unlink()
+        for n in range(730):
+            p = folder / f"reddit-before-import.{n + 1}.db"
+            p.write_bytes(b"")
+            noon = dt.datetime.combine(first + dt.timedelta(days=n), dt.time(12)).timestamp()
+            os.utime(p, (noon, noon))
+        kept = {first + dt.timedelta(days=n - 1) for n in store._kept(store.backup_files(folder))}
+        last = first + dt.timedelta(days=729)
+        self.assertTrue(kept.issuperset(last - dt.timedelta(days=i) for i in range(5)))
+        monday = last - dt.timedelta(days=last.weekday())
+        self.assertTrue(kept.issuperset(monday - dt.timedelta(weeks=i) for i in range(8)))
+        self.assertTrue(kept.issuperset(dt.date(2027, m, 1) for m in range(1, 13)))
+        self.assertLessEqual(len(kept), 25)
+
+    def test_a_copy_cut_off_half_way_is_never_kept(self):
+        folder = self.dir / "copies"
+        with mock.patch.object(store.paths, "replace", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            store.backup_db(self.con, folder)
+        self.assertEqual(list(folder.iterdir()), [])
 
 
 class Helpers(StoreCase):
@@ -409,6 +435,58 @@ class Helpers(StoreCase):
         self.assertFalse(store.upload_recorded(self.con, "comment", me, "2026-10-08"))
         self.assertTrue(store.ever_imported(self.con))
 
+    def test_when_to_upload_next(self):
+        day = "2026-10-15"
+        last = {"post": day, "comment": day, "account": "2026-10-13"}
+        self.assertEqual(store.upload_by(last, None), "2026-10-22")
+        self.assertEqual(store.upload_by({**last, "account": day}, "2026-10-30"), "2026-10-22")
+        self.assertEqual(store.upload_by(last, "2026-10-19"), "2026-10-19")  # sooner for a very busy account
+        self.assertIsNone(store.upload_by({**last, "account": None}, None))  # not all three uploaded yet
+        for per_day, n, lost in ((1, 60, None), (5, 100, "2026-11-03"), (20, 100, "2026-10-19"), (100, 100, "2026-10-16")):
+            with self.subTest(per_day=per_day):
+                con = store.connect(self.dir / f"pace{per_day}.db")
+                self.addCleanup(con.close)
+                store.import_rows(con, "acme_jane", "comment", csvfiles.read_report_text(b.report(
+                    "comment", b.comment_rows(n, day=day, newest="2026-10-14", per_day=per_day)))[1])
+                self.assertEqual(store.lost_after(con, {"acme_jane"}, last), lost)
+        # the busiest week counts, not the average: 70 comments in one week, then quiet
+        con = store.connect(self.dir / "burst.db")
+        self.addCleanup(con.close)
+        posted = ["2026-10-14"] * 2 + [b.shift("2026-09-20", -(i // 10)) for i in range(70)]
+        store.import_rows(con, "acme_jane", "comment", csvfiles.read_report_text(b.report(
+            "comment", b.comment_rows(day=day, posted=posted)))[1])
+        self.assertEqual(store.lost_after(con, {"acme_jane"}, last), "2026-10-24")
+
+    def test_missing_account_days(self):
+        me, today = {"acme_jane"}, dt.date(2026, 10, 9)
+        self.assertEqual(store.missing_days(self.con, me, today), [])
+        self.load(b.report("account", b.day_rows("2026-09-01", 5)))
+        self.load(b.report("account", b.day_rows("2026-09-08", 5)))
+        self.assertEqual(store.missing_days(self.con, me, today), ["2026-09-06", "2026-09-07"])
+        self.assertEqual(store.missing_days(self.con, {"bolt_bikes"}, today), [])
+        self.assertEqual(store.missing_days(self.con, me, dt.date(2027, 11, 1)), [])  # too old to download again
+        self.assertEqual(store.missing_days(self.con, me, dt.date(2027, 9, 2)), ["2026-09-07"])
+        # a file that covers them but has no numbers for one: only Reddit's own gap is left, and it isn't asked for
+        self.load(b.report("account", b.day_rows("2026-09-01", 12, skip={5})))
+        self.assertEqual(store.missing_days(self.con, me, today), [])
+        self.assertEqual(self.one("SELECT COUNT(*) FROM account_daily WHERE date='2026-09-07'")[0], 1)
+        self.assertEqual(self.one("SELECT value FROM meta WHERE key='empty_days:acme_jane'")[0], '["2026-09-06"]')
+
+    def test_a_blank_never_replaces_an_account_number(self):
+        self.load(b.ACCOUNT_CSV)
+        self.load(b.without(b.ACCOUNT_CSV.replace(",130,", ",140,"), "Followers"))
+        self.assertEqual(self.con.execute("SELECT date, views, upvotes, followers FROM account_daily").fetchall(),
+                         [("2026-10-07", 120, 5, 10), ("2026-10-08", 140, 6, 11)])
+        # an older file only fills in what's missing
+        self.con.execute("UPDATE account_daily SET followers=NULL WHERE date='2026-10-08'")
+        store.import_rows(self.con, "acme_jane", "account", csvfiles.read_report_text(b.ACCOUNT_CSV)[1], fill_only=True)
+        self.assertEqual(self.one("SELECT views, followers FROM account_daily WHERE date='2026-10-08'"), (140, 11))
+        # a year without the Followers column still counts as the same account's
+        year = b.report("account", b.day_rows("2026-08-01", 30, views=lambda i: i + 1, followers=lambda i: i))
+        self.load(year)
+        rows = csvfiles.read_report_text(b.without(year, "Followers"))[1]
+        self.assertEqual(store.account_agreement(self.con, rows), {"acme_jane": (27, 27)})
+
     def test_row_keys(self):
         posts = csvfiles.read_report_text(b.POSTS_CSV)[1]
         self.assertEqual(store.row_keys("post", posts), {("r/test", "Same title", "2026-10-01", 0),
@@ -421,7 +499,8 @@ class Helpers(StoreCase):
     def test_client_activity(self):
         me = {"acme_jane"}
         self.assertEqual(store.client_activity(self.con, me),
-                         {"post": None, "comment": None, "account": None, "items": 0, "comment_reach": None})
+                         {"post": None, "comment": None, "account": None, "items": 0, "upload_by": None,
+                          "lost_after": None})
         # an empty Posts download counts as uploaded; the comments' day is their newest export. As the
         # engine does, each upload is noted in the same transaction as its rows
         store.record_upload(self.con, "acme_jane", "post", "2026-10-12", 0)
@@ -432,13 +511,15 @@ class Helpers(StoreCase):
         self.load(b.ACCOUNT_CSV)
         self.assertEqual(store.client_activity(self.con, me),
                          {"post": "2026-10-12", "comment": "2026-10-08", "account": "2026-10-08", "items": 2,
-                          "comment_reach": None})
-        # a busy account: the newest 100 comments only reach back 9 days
+                          "upload_by": "2026-10-15", "lost_after": None})  # a week after the oldest of the three
+        # a busy account: the newest 100 comments only reach back 10 days
         store.record_upload(self.con, "acme_jane", "comment", "2026-10-15", 100)
         self.load(b.report("comment", b.comment_rows(100, day="2026-10-15", newest="2026-10-14", per_day=10,
                                                      prefix="busy")))
         activity = store.client_activity(self.con, me)
-        self.assertEqual((activity["comment"], activity["comment_reach"], activity["items"]), ("2026-10-15", 9, 102))
+        self.assertEqual((activity["comment"], activity["lost_after"], activity["items"]),
+                         ("2026-10-15", "2026-10-23", 102))
+        self.assertEqual(activity["upload_by"], "2026-10-17")  # the Account file is the oldest now
         self.assertEqual(store.client_activity(self.con, {"bolt_bikes"})["items"], 0)
         # a poll never reads the snapshots (they grow every day): only the uploads and the items
         asked = []

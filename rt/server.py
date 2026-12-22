@@ -20,6 +20,7 @@ import signal
 import socket
 import sqlite3
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -28,17 +29,20 @@ import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Iterator
+from typing import BinaryIO, Iterator
 
-from . import VERSION, engine, paths, store
+from . import VERSION, backup, engine, paths, store
 from .csvfiles import KINDS
 from .google import Google, GoogleError
 from .settings import ALL, Settings, SettingsError
-from .sheets import LASTING, META_FIELDS, TABS, SheetsJob, _tabs
+from .sheets import LASTING, META_FIELDS, TABS, SheetsJob, _quote, _tabs
 
 DEFAULT_PORT = 8765
 MAX_BODY = 40_000_000
+MAX_BACKUP = 1_000_000_000  # an opened backup file: far more than decades of numbers
+OPEN_BACKUP = "/api/backups/open"
 MAX_FILES = 200
+SIGN_IN_HOURS = 12
 LOG_BYTES = 1_000_000
 COOKIE = "rt_key"  # other devices (--network)
 LOCAL_COOKIE = "rt_local"  # this computer's own browser
@@ -57,17 +61,22 @@ QUIET = ("/api/status", "/api/ping")  # polled all day: only their failures go i
 SECRET = re.compile(r"((?:code|state|key|token)=)[^&\s\"']+|ya29\.[\w.-]+|1//[\w.-]+")
 HIDDEN = r"\1…"
 TOO_BIG = "These files are too big to send at once. Drop fewer files at a time."
+TOO_BIG_BACKUP = "This file is too big to be a Reddit Tracker backup."
 SHARED = "Another client uses this Sheet too. Choose a different Sheet for one of them."
 FIX = {**dict.fromkeys(("not_found", "trashed", "not_a_sheet", "excel_file", "read_only"), "choose"),
-       **dict.fromkeys(("rejected", "signed_out"), "signin"), "shrink": "replace",
+       **dict.fromkeys(("rejected", "signed_out"), "signin"), "shrink": "replace", "tab_taken": "tab",
+       "bad_numbers": None,
        **dict.fromkeys(("too_big", "drive_full"), "new"), "app_refused": None, "too_much": None,
        **dict.fromkeys(("offline", "quota", "google_down", "protected", "cert", "other", "storage_full"), "retry")}
 GOOGLE_STATUS = {**dict.fromkeys(("bad_paste", "bad_state", "code_expired", "denied", "exchange_failed"), 400),
                  **dict.fromkeys(("wrong_account", "signed_out", "rejected", "no_app_file", "bad_app_file",
                                   "app_refused"), 409)}
 CANT_SAVE = engine.UNWRITABLE + "."
-DAMAGED = ("the database file is damaged or missing (a copy from before each import is in the backups folder in "
-           "Reddit Tracker's data folder)")
+DAMAGED = ("the file with your numbers is damaged or missing. Close Reddit Tracker and start it again: it will offer to "
+           "put back the last good copy")
+STARTED_EMPTY = {"damaged": "The file with your numbers was damaged, so Reddit Tracker started a new one. The damaged one is "
+                            "kept in the backups folder.",
+                 "missing": "The file with your numbers was gone, so Reddit Tracker started a new one."}
 TEST_BANNER = ('<div role="note" style="background:#fde68a;color:#3b2f00;padding:6px 16px;text-align:center;'
                'font:14px system-ui,sans-serif">Test mode: Google is simulated on this computer. Nothing goes to the '
                'real Google.</div>').encode("utf-8")
@@ -249,8 +258,13 @@ class App:
         self.db_path = self.data / "reddit.db"
         self.db_lock = threading.RLock()
         self._log_lock = threading.Lock()
-        self.settings = Settings(self.data / "settings.json", self.data / "backups")
-        store.connect(self.db_path).close()  # tables exist before the page asks; ForeignDatabase stops here
+        self.backups_dir = self.data / "backups"
+        self.settings = Settings(self.data / "settings.json", self.backups_dir)
+        # tables exist before the page asks; ForeignDatabase stops here
+        backup.tidy(self.data)
+        problem = backup.start_database(self.db_path, self.backups_dir, self.has_clients())
+        if problem:
+            self.log(STARTED_EMPTY[problem])
         # Held open (after one read) until close(): SQLite deletes reddit.db-wal and -shm when its last
         # connection closes, and would make them again at every status poll (wear on a Pi's SD card).
         self._held = sqlite3.connect(str(self.db_path), check_same_thread=False)
@@ -258,16 +272,31 @@ class App:
         self.google = google or Google(self.data, paths.find_google_app_file(self.data), log=self.log)
         self.job = SheetsJob(self.data / "sheets_status.json", self.db_lock, self.build_targets, self.google,
                              self.log, **({"timer": timer} if timer else {}))
+        if store.trouble(self._held):  # before any update can resume with the empty database
+            try:
+                self.job.rewrite_all()
+            except OSError as e:
+                self.log(f"Couldn't save how the Sheets went: {e}")
         self._key = self._local = None
+        self._lost: dict = {}  # {usernames: store.lost_periods}, worked out once per change to the database
+        self._changes = 0
+        self._closing = threading.Event()
         if network:
             self.access_key()
         self.local_key()
 
     # ---------------------------------------------------------------- basics
 
+    def has_clients(self) -> bool:
+        try:
+            return bool(self.settings.clients())
+        except SettingsError:
+            return True  # a damaged list: there were some
+
     def close(self, stopping: bool = True) -> None:
         """stopping: it ran and is being stopped on purpose (not a start that failed), so a Sheets update
         cut off now resumes at once at the next start."""
+        self._closing.set()
         if stopping:
             self.job.close()
         self._held.close()
@@ -320,14 +349,10 @@ class App:
 
     def build_targets(self) -> list[dict]:
         """The Sheets to write. Each one's tables are read only when it's written (read_tables)."""
-        data = self.settings.data()
-        con = store.open_read(self.db_path)
-        try:
-            targets = store.sheet_targets(con, data)
-        finally:
-            con.close()
+        targets = store.sheet_targets(self.settings.data())
         for t in targets:
             t["read_tables"] = functools.partial(self.read_tables, t["users"])
+            t["others"] = self.read_tables
         return targets
 
     @contextlib.contextmanager
@@ -358,9 +383,44 @@ class App:
             return (self.settings.data()["all_sheet"] or {}).get("id")
         return self.settings.client(target)["sheet_id"]
 
+    def numbers_changed(self) -> None:
+        """The saved posts and comments changed: what may be missing from them is worked out again."""
+        self._changes += 1
+        self._lost.clear()
+
+    def missing(self, con, users: set, today: dt.date) -> list[dict]:
+        """What's missing from these usernames' numbers (engine.missing_notes)."""
+        who, change = frozenset(users), self._changes
+        lost = self._lost.get(who)
+        if lost is None:
+            since = (today - dt.timedelta(days=engine.LOST_SHOWN_DAYS)).isoformat()
+            lost = store.lost_periods(con, users, since)
+            if change == self._changes:  # nothing was imported while it was read
+                self._lost[who] = lost
+        return engine.missing_notes(con, users, today, lost)
+
     def canonical(self, con):
         configured = [c["reddit_username"] for c in self.settings.clients()]
         return lambda name: store.canonical_user(con, name, configured)
+
+    def check_sign_in(self) -> None:
+        """Ask Google whether the saved sign-in still works: one that Google ended then shows on the page before
+        the next import, not after it. Changes nothing else, and no internet is no problem."""
+        if not self.google.status()["signed_in"]:
+            return
+        try:
+            self.google.access_token(force=True)
+        except GoogleError as e:
+            if not self.google.status()["signed_in"]:
+                self.log(e.message)
+        except Exception as e:  # e.g. the disk is full: the next real use of the sign-in says so
+            self.log(f"The Google sign-in couldn't be checked: {type(e).__name__}", echo=False)
+
+    def keep_checking_sign_in(self) -> None:
+        """check_sign_in now, and again every SIGN_IN_HOURS while Reddit Tracker stays open."""
+        while not self._closing.is_set():
+            self.check_sign_in()
+            self._closing.wait(SIGN_IN_HOURS * 3600)
 
     # ---------------------------------------------------------------- status
 
@@ -373,7 +433,7 @@ class App:
                "google": {**g, "busy": self.google.busy, "last": self.google.last},
                "clients": [], "all_sheet": None,
                "sheets": {k: job[k] for k in ("running", "done", "total", "pending", "finished_at", "next_retry_at")},
-               "last_import": self.job.last_import(), "first_run": True, "report": None}
+               "last_import": self.job.last_import(), "first_run": True, "report": None, "database": None}
         try:
             data = self.settings.data()
         except SettingsError as e:
@@ -394,7 +454,7 @@ class App:
             saved = self.job.sheet_status(sheet_id) if sheet_id else None
             return sheet_card(sheet_id, title, saved, live.get(key), job["running"], shared, g["signed_in"],
                               job["pending"], g["configured"])
-        con = store.open_read(self.db_path)
+        con, today = store.open_read(self.db_path), dt.date.today()
         try:
             for c in clients:
                 name, users, sid = c["reddit_username"], {c["reddit_username"].lower()}, c["sheet_id"]
@@ -402,15 +462,22 @@ class App:
                 shared_name = any(o is not c and o["reddit_username"].lower() == name.lower() for o in clients)
                 out["clients"].append({
                     "id": c["id"], "name": c["name"], "username": name, "paused": c["paused"],
-                    "last": {k: seen[k] for k in KINDS}, "items": seen["items"], "comment_reach": seen["comment_reach"],
+                    "last": {k: seen[k] for k in KINDS}, "items": seen["items"],
+                    "upload_by": seen["upload_by"], "lost_after": seen["lost_after"],
+                    "missing": self.missing(con, users, today),
                     "username_locked": not shared_name and store.items_for_usernames(con, users) > 0,
                     "sheet": {**card(c["id"], sid, c["sheet_title"], bool(sid) and (uses[sid] > 1 or sid == all_id)),
                               "report": self.report_for(c, template)}})
             if all_id:
                 out["all_sheet"] = card(ALL, all_id, data["all_sheet"].get("title"))
             out["first_run"] = not clients or not store.ever_imported(con)
+            trouble = store.trouble(con)
         finally:
             con.close()
+        if trouble:
+            if trouble["copy"] and trouble["copy"]["id"] not in store.backup_files(self.backups_dir):
+                trouble["copy"] = None  # someone tidied the folder
+            out["database"] = trouble
         return out
 
     # ---------------------------------------------------------------- files
@@ -430,10 +497,11 @@ class App:
             clients = self.settings.clients()
             con = store.connect(self.db_path)
             try:
-                plan = engine.run_import(con, clients, files, dt.date.today(), self.data / "backups",
+                plan = engine.run_import(con, clients, files, dt.date.today(), self.backups_dir,
                                          self.data / "uploads", on_saved=self.job.bump)
             finally:
                 con.close()
+                self.numbers_changed()
             if plan["imported"]:  # the whole batch is in: a pass that began part-way through must not count
                 self.job.bump()
         if plan["imported"]:
@@ -573,28 +641,29 @@ class App:
 
     def use_sheet(self, body: dict) -> dict:
         """"Keep the Sheet's numbers": take back what a Sheet (e.g. filled by an older tracker) holds for its
-        clients, then write it as usual. What this computer has is never replaced."""
+        clients (All clients: the paused ones too, whose rows then leave it), then write it as usual. Nothing this
+        computer has is lost: where both have a number, the more complete one stays."""
         target = body.get("target")
         sheet_id = self.target_sheet(target)
         if not sheet_id:
             raise Refused("no_sheet", "There's no Sheet to read.", 422)
         data = self.settings.data()
-        clients = [c for c in data["clients"] if not c["paused"] and c.get("reddit_username")]
-        if target != ALL:
-            clients = [c for c in clients if c["id"] == target]
+        clients = [c for c in data["clients"] if c.get("reddit_username")
+                   and (target == ALL or c["id"] == target and not c["paused"])]
         if not clients:
             raise Refused("no_client", "This client is paused or has no Reddit username, so nothing can be kept.",
                           422)
         tabs = _tabs(self.google.get_meta(sheet_id, META_FIELDS))
-        read = {name: (self.google.values_get(sheet_id, tabs[name]["title"]).get("values") or [])
-                if name in tabs else [] for name in TABS}
+        ours = [name for name in TABS if name in tabs]
+        read = {**dict.fromkeys(TABS, []), **(dict(zip(ours, self.google.values_batch_get(
+            sheet_id, [_quote(tabs[name]["title"]) for name in ours]))) if ours else {})}
         with self.db_lock:
             con = store.connect(self.db_path)
             try:
                 configured = [c["reddit_username"] for c in data["clients"]]
                 users = {c["reddit_username"].lower(): store.canonical_user(con, c["reddit_username"], configured)
                          for c in clients}
-                store.backup_db(con, self.data / "backups")
+                store.backup_db(con, self.backups_dir)
                 try:
                     got = store.import_sheet_tables(con, users, read["content"], read["content_history"],
                                                     read["account_daily"])
@@ -602,14 +671,18 @@ class App:
                     con.rollback()
                     raise Refused("not_ours", "This Sheet's tabs aren't laid out the way Reddit Tracker writes "
                                               "them, so its numbers can't be read. Make a new Sheet instead.", 422)
+                except store.SheetValueError as e:
+                    con.rollback()
+                    raise Refused("bad_sheet", f"The Sheet's numbers can't be read: {e}. Nothing was changed. Fix or "
+                                               "delete that row in the Sheet, then try again.", 422)
                 con.commit()
             finally:
                 con.close()
+                self.numbers_changed()
             self.job.bump()
         if not got["items"] and not got["days"]:
             raise Refused("nothing_to_keep", "This Sheet has no rows for this client's Reddit username, so "
                                              "there was nothing to keep.", 422)
-        self.job.allow_shrink_once(sheet_id)  # what's left over (other accounts' rows) may go now
         sheets = self.update_sheets(lambda: self.job.rewrite(sheet_id), "kept the Sheet's numbers")[1]
         return {"kept": got, "sheets": sheets}
 
@@ -617,8 +690,8 @@ class App:
         sheet_id = self.target_sheet(body.get("target"))
         if not sheet_id:
             raise Refused("no_sheet", "There's no Sheet to replace.", 422)
-        self.job.allow_shrink_once(sheet_id)
-        return {"sheets": self.update_sheets(reason="Replace anyway")[1]}
+        # under db_lock: it's about the numbers of this moment, never about a copy being put back right now
+        return {"sheets": self.update_sheets(lambda: self.job.allow_shrink_once(sheet_id), "Replace anyway")[1]}
 
     # ---------------------------------------------------------------- Data Studio
 
@@ -660,6 +733,80 @@ class App:
         return {"report": {"id": template, "is_default": template == REPORT_TEMPLATE,
                            "url": f"https://datastudio.google.com/reporting/{template}" if template else None}}
 
+    # ---------------------------------------------------------------- earlier copies and the backup file
+
+    def list_copies(self) -> dict:
+        con = store.open_read(self.db_path)
+        try:
+            same = store.same_copy(con)
+        finally:
+            con.close()
+        found = backup.copies(self.backups_dir)
+        # the one made right after a copy was put back is what's here now, and later the same as the one after it
+        numbers = [c["id"] for c in found]
+        twice = same in numbers and (same == numbers[0] or same + 1 in numbers)
+        return {"copies": [c for c in found if not (twice and c["id"] == same)]}
+
+    def put_back(self, body: dict) -> dict:
+        """Go back to a copy made before an import. Clients and Sheets stay as they are now."""
+        with self.db_lock:  # an import at the same moment could tidy this copy away
+            path = backup.copy_path(self.backups_dir, body.get("id"))
+            backup.look(path)
+            return {"ok": True, "sheets": self.take_numbers(path)}
+
+    def carry_on(self, body: dict) -> dict:
+        """The numbers were lost, and the person starts again without a copy."""
+        with self.db_lock:
+            con = store.connect(self.db_path)
+            try:
+                backup.carry_on(con)
+            finally:
+                con.close()
+        return {"ok": True}
+
+    def take_numbers(self, path: Path, settings: dict | None = None) -> str:
+        """Put a copy's numbers (and a backup file's settings) in place of what's here now, which is copied first.
+        A Sheet that holds more than the copy isn't overwritten: its next write asks (sheets.ShrinkError)."""
+        with self.db_lock:
+            con = store.connect(self.db_path)
+            try:
+                store.backup_db(con, self.backups_dir, spare=path)
+                with self.settings.taking_over(settings) if settings else contextlib.nullcontext() as swap:
+                    def last_steps():
+                        self.job.rewrite_all()  # before a Sheets update running now can read the new numbers
+                        if swap:
+                            swap()
+                    backup.put_back(con, path, also=last_steps)
+                try:  # copied as well: after a loss, the newest copy must be what was put back, not what was undone
+                    store.backup_db(con, self.backups_dir, spare=path)
+                    store.note_same_copy(con, max(store.backup_files(self.backups_dir)))
+                except (OSError, sqlite3.Error) as e:
+                    self.log(f"Couldn't copy the numbers that were put back: {e}")
+            finally:
+                con.close()
+                self.numbers_changed()
+            self.job.bump()
+        return self.job.start("an earlier copy was put back")
+
+    def backup_file(self) -> tuple[str, bytes]:
+        """(file name, contents) of a backup to keep somewhere else."""
+        with self.db_lock:  # clients and numbers from the same moment
+            settings = self.settings.data()
+            con = store.open_read(self.db_path)
+            try:
+                raw = backup.make_file(con, settings, self.data)
+            finally:
+                con.close()
+        return f"Reddit Tracker backup {dt.date.today():%Y-%m-%d}{backup.FILE_END}", raw
+
+    def open_backup(self, file: BinaryIO, use: bool = False) -> dict:
+        """What a backup file holds; with use, put it in place of everything here."""
+        with backup.open_file(file, self.data) as (db, settings, made_at):
+            about = {"made_at": made_at, "clients": [c["name"] for c in settings["clients"]], **backup.look(db)}
+            if not use:
+                return about
+            return {**about, "ok": True, "sheets": self.take_numbers(db, settings)}
+
     # ---------------------------------------------------------------- the rest
 
     def new_link(self, body: dict) -> dict:
@@ -700,6 +847,7 @@ ROUTES = {"/api/files/preview": App.preview, "/api/files/import": App.import_fil
           "/api/sheets/update": App.update_now, "/api/sheets/check": App.check_sheet,
           "/api/sheets/replace-anyway": App.replace_anyway, "/api/sheets/use-sheet": App.use_sheet, "/api/network/new-link": App.new_link,
           "/api/settings/restore": App.restore, "/api/report": App.report,
+          "/api/backups/put-back": App.put_back, "/api/backups/carry-on": App.carry_on,
           "/api/settings/report": App.set_report_template}
 
 
@@ -858,11 +1006,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, FONTS[path].read_bytes(), "font/woff2")
             if path == "/api/status":
                 return self.json(self.app.status(remote=not self.is_local))
-            if path == "/api/export.csv":
-                name, data = self.app.export(params)
+            if path == "/api/backups":
+                return self.json(self.app.list_copies())
+            if path in ("/api/export.csv", "/api/backup-file"):
+                csv = path == "/api/export.csv"
+                name, data = self.app.export(params) if csv else self.app.backup_file()
                 plain_name = re.sub(r"[^A-Za-z0-9 ._-]", "_", name)
-                return self.send(200, data, "text/csv; charset=utf-8", (("Content-Disposition", (
-                    f'attachment; filename="{plain_name}"; filename*=UTF-8\'\'{urllib.parse.quote(name)}')),))
+                return self.send(200, data, "text/csv; charset=utf-8" if csv else "application/octet-stream", ((
+                    "Content-Disposition",
+                    f'attachment; filename="{plain_name}"; filename*=UTF-8\'\'{urllib.parse.quote(name)}'),))
             self.json({"error": "There's no such page.", "code": "no_such_page"}, 404)
         except (SettingsError, Refused, GoogleError) as e:
             self.refuse(e)
@@ -908,33 +1060,65 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------------------------------------------------------------- POST
 
-    def from_page(self) -> bool:
-        """Only Reddit Tracker's own page sends JSON with X-RT, from its own address."""
+    def from_page(self, kind: str = "application/json") -> bool:
+        """Only Reddit Tracker's own page sends this kind (never what a plain form sends) with X-RT, from its own
+        address."""
         origin = self.headers.get("Origin")
-        return (self.headers.get("Content-Type", "").split(";")[0].strip().lower() == "application/json"
+        return (self.headers.get("Content-Type", "").split(";")[0].strip().lower() == kind
                 and self.headers.get("X-RT") == "1"
                 and (origin is None or urllib.parse.urlsplit(origin).netloc == self.headers.get("Host")))
 
+    def drain(self, left: int) -> None:
+        """Read what's left of a request that's refused, so the browser gets to see the answer."""
+        self.close_connection = True
+        while left > 0:
+            chunk = self.rfile.read(min(left, 1 << 20))
+            if not chunk:
+                break
+            left -= len(chunk)
+
+    def opened_backup(self, size: int, use: bool) -> dict:
+        """The page sends a backup file as it is. Kept on disk, not in memory: it can be bigger than anything else."""
+        with contextlib.ExitStack() as opened:
+            left = size
+            try:
+                file = opened.enter_context(tempfile.TemporaryFile(prefix=backup.TEMPORARY, dir=self.app.data))
+                while left > 0:
+                    chunk = self.rfile.read(min(left, 1 << 20))
+                    if not chunk:
+                        raise ConnectionError("the page went away")
+                    left -= len(chunk)
+                    file.write(chunk)
+                file.seek(0)
+            except OSError as e:  # e.g. the disk is full or can't be written to
+                if not isinstance(e, (ConnectionError, socket.timeout)):
+                    self.drain(left)
+                raise
+            return self.app.open_backup(file, use)
+
     def do_POST(self) -> None:
-        path = self.path.split("?", 1)[0]
+        path, _, query = self.path.partition("?")
+        opens = path == OPEN_BACKUP
         self.is_local = self.local()
         if not self.allowed():
             return self.need_link()
-        if not self.from_page():
+        if not self.from_page("application/octet-stream" if opens else "application/json"):
             return self.json({"error": "Reddit Tracker only takes requests from its own page.", "code": "forbidden"}, 403)
         try:
             size = int(self.headers.get("Content-Length", ""))
         except ValueError:
             return self.json({"error": "The request had no length.", "code": "bad_request"}, 411)
-        if size > MAX_BODY:
-            self.close_connection = True
-            left = size if size <= 2 * MAX_BODY else 0  # read it, so the browser gets to see the answer
-            while left > 0:
-                chunk = self.rfile.read(min(left, 1 << 20))
-                if not chunk:
-                    break
-                left -= len(chunk)
-            return self.json({"error": TOO_BIG, "code": "too_big"}, 413)
+        limit = MAX_BACKUP if opens else MAX_BODY
+        if size > limit:
+            self.drain(size if size <= 2 * limit else 0)
+            return self.json({"error": TOO_BIG_BACKUP if opens else TOO_BIG, "code": "too_big"}, 413)
+        if opens:
+            try:
+                return self.json(self.opened_backup(size, "use=1" in query.split("&")))
+            except SettingsError as e:
+                return self.refuse(e)
+            except Exception as e:
+                return self.failed(e, path)
         try:
             body = json.loads(self.rfile.read(max(size, 0)).decode("utf-8") or "{}")
         except (ValueError, RecursionError):  # not JSON, not UTF-8, or nested too deep
@@ -1114,6 +1298,7 @@ def main(args, on_ready=None) -> int:
                     app.log("The Google Sheets were missing the newest numbers, so they're being updated now.")
             except Exception as e:
                 app.log(f"The Google Sheets update couldn't start: {type(e).__name__}")
+            app.keep_checking_sign_in()
         threading.Thread(target=resume, daemon=True).start()
         if not (args.no_browser or args.network):
             threading.Timer(0.5, webbrowser.open, [app.local_link()]).start()

@@ -58,6 +58,10 @@ def replace(src: str | Path, dst: str | Path) -> None:
             time.sleep(0.05)
 
 
+def utc(seconds: float) -> str:
+    """Epoch seconds as UTC 'YYYY-MM-DDTHH:MM:SSZ' (every timestamp in the API and status files)."""
+    return dt.datetime.fromtimestamp(seconds, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def now_utc() -> str:
-    """Now as UTC 'YYYY-MM-DDTHH:MM:SSZ' (every timestamp in the API and status files)."""
-    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return utc(time.time())

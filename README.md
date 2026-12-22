@@ -40,7 +40,7 @@ open, double-click the start file again.
 4. Download the client's 3 reports from Reddit Pro (below), drop them on the page, and click
    **Import & update Sheets**.
 
-Done. Do step 4 again whenever you want fresh numbers.
+Done. **Do step 4 again once a week** for every client. The page shows each client's next upload day.
 
 ## How to download the reports from Reddit Pro
 
@@ -55,8 +55,8 @@ Log in to Reddit as the client. In the left menu, under **REDDIT PRO**, click **
 Don't open the files in Excel or Numbers first. Just drop them on Reddit Tracker. You can drop files for
 many clients at once: it works out whose file is whose and asks only when it can't tell.
 
-**Tip:** Reddit's Comments file only has the newest 100 comments. For busy accounts, upload at least every
-couple of weeks (the app tells you when).
+**Tip:** Reddit's Posts and Comments files only have the newest 100 each. Upload every week and nothing slips
+out. For a very busy account the app may ask sooner.
 
 **Bonus:** on a client's page, **Connect a Data Studio report** makes your own ready-made report for that
 client ([more](#a-ready-made-data-studio-report-for-each-client)).
@@ -64,7 +64,8 @@ client ([more](#a-ready-made-data-studio-report-for-each-client)).
 ---
 
 **Everything else:** [Privacy](#privacy) · [Raspberry Pi details](#raspberry-pi-details) ·
-[What's in the Sheet](#whats-in-the-sheet) · [Updating](#updating-to-a-new-version) ·
+[What's in the Sheet](#whats-in-the-sheet) · [How often to upload](#how-often-to-upload) ·
+[Backups and a new computer](#backups-and-a-new-computer) · [Updating](#updating-to-a-new-version) ·
 [Troubleshooting](#troubleshooting) · [For the person who publishes this app](#for-the-person-who-publishes-this-app) ·
 [For developers](#for-developers)
 
@@ -150,7 +151,8 @@ To stop the Raspberry Pi service (your clients and numbers stay): `bash ~/reddit
 ## What's in the Sheet
 
 Each Sheet has three tabs. Reddit Tracker rewrites them after every import, so don't type in them. Add your
-own tabs if you want: Reddit Tracker never changes tabs it didn't make.
+own tabs if you want: Reddit Tracker never changes tabs it didn't make. Before it writes, it also checks that
+the Sheet holds nothing this computer doesn't have. If it does, it asks you first.
 
 **content** — one row per post or comment, with its newest numbers:
 
@@ -188,18 +190,42 @@ template**. You can also turn the button off there.
 - Add the Sheet as a Google Sheets data source and pick the tab you want.
 - Set `posted_date` (and `date`, `as_of`, `export_date`) to the **Date** type.
 - Set `upvote_rate` to **Average**, not Sum.
+- `followers` is a running total: use **Max** (or the newest day), never Sum.
 - Each client's **Download CSV** button (in the client's Edit box) gives you their content tab as a file.
 
 ---
 
 ## How often to upload
 
-Whenever you like. There's no schedule.
+**Once a week, for every client.** The **Upload reports** page lists who is due and when.
 
-One thing to know: **Reddit's Comments file only lists the newest 100 comments.** For a busy account, older
-comments drop out of the file and stop updating. If Reddit Tracker shows *"Comments only reach back N
-days"*, upload that client again within N days to keep every comment. Posts and Account days don't have
-this problem.
+- **Posts and Comments:** Reddit's files only list the newest 100 of each. In a busy account, older ones drop
+  out of the file. One that comes and goes between two uploads is lost for good: Reddit has no older file.
+  When an account is that busy, its upload day comes sooner than a week.
+- **Account:** always choose **Past Year**. If you miss some weeks, the next file fills the days in between.
+- If something is already missing, the client's page says which days, and whether a new download can still
+  bring them back.
+
+---
+
+## Backups and a new computer
+
+**Undo an import.** Reddit Tracker copies your numbers before every import. In **Settings → Undo an import**,
+click **Put back** next to the copy you want. It keeps the newest five, plus one for each of the last weeks and
+months. A Sheet that still holds what you undid isn't changed until you choose. Open the client and press **Use this
+computer's numbers** to remove it there too (**Keep the Sheet's numbers** would bring the import back). If you use one
+Sheet with all clients, do the same for it on the **Google Sheets** page.
+
+**Keep a backup somewhere else.** In **Settings → Backup file**, click **Save a backup file** and put it on a USB
+stick or in your Google Drive. It holds all your clients and numbers, so keep it private. Your Google sign-in is
+not in it.
+
+**Move to a new computer:**
+1. On the old one: **Settings → Save a backup file**.
+2. On the new one: start Reddit Tracker, click **Open your backup file** and choose it.
+3. Sign in with the **same** Google account. Your Sheets carry on.
+
+Then use only the new computer, so the two don't drift apart.
 
 ---
 
@@ -233,9 +259,16 @@ again. It replaces the app and restarts it; your data stays.
 | "Google no longer accepts this copy of Reddit Tracker" | Download the newest Reddit Tracker and start it the same way. Your clients and numbers are kept. |
 | Google says "Access blocked" or "This app isn't verified" | The person who published the app has to finish their Google setup (see below). |
 | "This computer couldn't check Google's security certificate" | Check the computer's date and time. On a Mac with Python from python.org, open Applications → Python 3.x → **Install Certificates.command**. |
-| "Sign in with Google again" | Google ended the sign-in (for example after a password change). Click **Sign in again**. Your Sheets catch up by themselves. |
+| "Google needs you to sign in again" | Google ended the sign-in (for example after a password change). Click **Sign in again**. Your Sheets catch up by themselves. |
 | A Sheet says "can't open this Sheet any more" | It was deleted, moved to the trash, or chosen in another Google account. Click **Choose Sheet again**. |
-| "This Sheet has N rows … but Reddit Tracker has only M" | Reddit Tracker won't wipe a Sheet that holds more than it has. Press **Keep the Sheet's numbers** to copy them onto this computer (nothing it already has is replaced), or **Use this computer's numbers** to overwrite the Sheet. Or make a new Sheet. |
+| "This Sheet has N … that Reddit Tracker on this computer doesn't have" | Reddit Tracker never overwrites a Sheet that holds more than it has. Press **Keep the Sheet's numbers** to copy them onto this computer (nothing on it is lost), or **Use this computer's numbers** to remove them from the Sheet. Or make a new Sheet. |
+| "This Sheet also has numbers of u/… that Reddit Tracker on this computer doesn't have" | It holds an account that isn't one of your clients here, for example one you added after you saved the backup file. Add that client first, then press **Keep the Sheet's numbers**. If it's the same client with a mistyped username, correct the username instead. |
+| "This Sheet already has a tab named … with something else in it" | One of your own tabs has a name Reddit Tracker needs (`content`, `account_daily` or `content_history`). Rename your tab, then click **Try again**. |
+| "The Sheet's numbers can't be read: row N…" | Someone added or changed that row by hand. Fix or delete it in the Sheet (or undo the change there), then try again. |
+| "Some comments posted between … may be missing" | More than 100 were posted between two uploads, and Reddit's file only lists the newest 100. They can't be downloaded any more. If the client's Sheet still has them, its page asks: press **Keep the Sheet's numbers**. Uploading by the day the page shows prevents it. |
+| "N days of Account numbers are missing" | Download the Account report again with **Past Year** chosen, and drop it on the page. |
+| "The file with your numbers was damaged" (or "is gone") | Click **Put back the last copy**, then drop your newest downloads again. Your Sheets aren't changed until you do. |
+| "That isn't a Reddit Tracker backup file" | Choose the file that ends in `.rtbackup`. If it still says so, that file is damaged: use another one. |
 | "Some Sheets weren't updated" | Your numbers are saved. It tries again by itself every 5 minutes, or click **Try again**. |
 | "This file was opened and saved in Excel or Numbers" | Download it again from Reddit Pro and drop it without opening it. |
 | "This file looks sorted by Top" | In Reddit Pro set the sort to **New** and download it again. |
@@ -307,6 +340,7 @@ rt/page.html           the whole page (HTML, CSS and JavaScript in one file)
 rt/engine.py           preview and import: whose file is it, is it safe, what does it add
 rt/csvfiles.py         reading and checking Reddit Pro's CSV files
 rt/store.py            the SQLite database and the tables for the Sheets
+rt/backup.py           putting an earlier copy back, the backup file, a damaged database
 rt/settings.py         settings.json: clients, the All clients Sheet, options
 rt/google.py           Google sign-in (PKCE, loopback or paste) and Sheets/Drive calls
 rt/sheets.py           writing the tabs, and the background Sheets job

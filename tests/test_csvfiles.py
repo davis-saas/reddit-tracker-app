@@ -54,13 +54,31 @@ class ReportChecks(unittest.TestCase):
 
     def test_wrong_or_incomplete_files(self):
         e = self.refused("Post Title,Comment Published Date,Date\nA,2026-10-05,2026-10-08\n",
-                         "not a complete Reddit Pro comment report: no Subreddit, Comment Type", "missing_column")
+                         "not a complete Reddit Pro comment report: no Total Views, Permalink column", "missing_column")
         self.assertNotIn("Use the file exactly", e.detail)
+        self.refused(b.POSTS_CSV.replace("Post Published Date", "Published"), "no Post Published Date column",
+                     "missing_column")  # Reddit changed what's needed: said as such, not "not a report"
         self.refused("a,b\n1,2\n", "not a Reddit Pro report (its columns: a, b)", "not_report")
         self.refused("", "none, the file is empty", "not_report")
         self.refused(b.report("account", b.day_rows("2026-10-01", 2), excel="semicolons"),
                      "its columns are separated by ';'", "excel")
         self.refused('Date,"x\0y"\n', "not a plain CSV file", "not_csv")
+
+    def test_a_less_important_column_reddit_dropped(self):
+        for text, kind, gone in ((b.POSTS_CSV, "post", ("Post Type", "Upvote Rate", "Total Comments", "Total Shares",
+                                                        "Total Awards")),
+                                 (b.COMMENTS_CSV, "comment", ("Post Title", "Subreddit", "Comment Type", "Upvote Rate",
+                                                              "Reply Count", "Total Shares", "Total Awards")),
+                                 (b.ACCOUNT_CSV, "account", ("Upvotes",)), (b.ACCOUNT_CSV, "account", ("Followers",))):
+            whole = read_report_text(text)
+            self.assertEqual((whole[0], whole[1].missing), (kind, ()))
+            found, rows = read_report_text(b.without(text, *gone))
+            self.assertEqual((found, set(rows.missing)), (kind, set(gone)))
+            for had, has in zip(whole[1], rows):
+                self.assertEqual(has, {**had, **dict.fromkeys(gone, "")})
+        self.assertEqual(read_report_text(b.without(b.report("post"), "Total Awards"))[1].missing, ("Total Awards",))
+        for text, needed in ((b.POSTS_CSV, "Total Views"), (b.COMMENTS_CSV, "Permalink"), (b.ACCOUNT_CSV, "Views")):
+            self.refused(b.without(text, needed), f"no {needed} column", "missing_column")
 
     def test_not_utf8_file(self):
         with tempfile.TemporaryDirectory() as d:

@@ -30,6 +30,7 @@ CANT_USE = {
     "not_csv": "This isn't a plain CSV file (it may be a spreadsheet). Download the CSV again from Reddit Pro.",
     "bad_row": "Part of this file is damaged ({detail}). Download it again from Reddit Pro.",
 }
+LOST_SHOWN_DAYS = 90  # how long a client's page keeps saying that posts or comments may be missing
 UNWRITABLE = "Reddit Tracker can't save to its data folder (the disk is full or can't be written to)"
 # read-only SD card, disk full, no permission (EDQUOT: over a disk quota, not on every system)
 UNWRITABLE_ERRNOS = {errno.ENOSPC, errno.EROFS, errno.EACCES, errno.EPERM, getattr(errno, "EDQUOT", errno.ENOSPC)}
@@ -118,9 +119,48 @@ def file_day(modified: int | None, today: dt.date) -> str:
     return today.isoformat()
 
 
-def summarize(kind: str, rows: list[dict], before: str | None, today: dt.date) -> tuple[str, list[dict]]:
-    """(one line about what the file holds, warnings). `before`: the newest day stored before it."""
+def day_ranges(days: list[str]) -> str:
+    """'Mon 9 Nov – Sun 15 Nov, Thu 3 Dec' for sorted days (the newest three stretches, and how many more)."""
+    runs: list[list] = []
+    for d in days:
+        if runs and dt.date.fromisoformat(d) - dt.date.fromisoformat(runs[-1][-1]) == dt.timedelta(days=1):
+            runs[-1].append(d)
+        else:
+            runs.append([d])
+    said = ", ".join(abs_day(r[0]) + (f" – {abs_day(r[-1])}" if len(r) > 1 else "") for r in runs[-3:])
+    more = sum(map(len, runs[:-3]))
+    return said + (f" and {plural(more, 'account')} before that" if more else "")
+
+
+def lost_text(kind: str, start: str, end: str) -> str:
+    """Posts or comments between two uploads that Reddit's files no longer list."""
+    between = f"on {abs_day(start)}" if start == end else f"between {abs_day(start)} and {abs_day(end)}"
+    return (f"Some {NOUNS[kind][1]} posted {between} may be missing: Reddit's file only lists the newest "
+            f"{COMMENT_LIMIT}, and these weren't in any upload on this computer. Uploading every week prevents this.")
+
+
+def missing_notes(con: sqlite3.Connection, users: set, today: dt.date, lost: list[tuple]) -> list[dict]:
+    """What's missing from a client's saved numbers, as warnings: Account days a new download can bring back
+    ("redo"), then posts and comments that can't be downloaded any more ("lost"; from store.lost_periods)."""
+    out = []
+    days = store.missing_days(con, users, today)
+    if days:
+        out.append({"text": f"{plural(len(days), 'account')} of Account numbers {'is' if len(days) == 1 else 'are'} "
+                            f"missing ({day_ranges(days)}). Download the Account report again with Past year chosen, "
+                            "and drop it here.", "level": "redo"})
+    since = (today - dt.timedelta(days=LOST_SHOWN_DAYS)).isoformat()
+    return out + [{"text": lost_text(*period), "level": "lost"} for period in lost if period[2] >= since]
+
+
+def summarize(kind: str, rows: list[dict], before: str | None, today: dt.date,
+              lost: str | None = None) -> tuple[str, list[dict]]:
+    """(one line about what the file holds, warnings). `before`: the newest day stored before it. `lost`:
+    from store.gap_between, when posts or comments between the two are in neither."""
     warns: list[dict] = []
+    if getattr(rows, "missing", ()):
+        named = ", ".join(rows.missing)
+        warns.append({"text": f"Reddit's file has no {named} column{'' if len(rows.missing) == 1 else 's'} any more. "
+                              "Everything else in it is used, and the numbers already saved stay.", "level": "note"})
     if not rows:
         return {"post": "No posts in Reddit Pro yet. Nothing to add, and that's fine.",
                 "comment": "No comments in Reddit Pro yet. Nothing to add, and that's fine.",
@@ -139,14 +179,12 @@ def summarize(kind: str, rows: list[dict], before: str | None, today: dt.date) -
         warns.append({"text": f"This file looks sorted by Top, so new {NOUNS[kind][1]} may be missing. In Reddit Pro, "
                               "set the sort to New and download it again.", "level": "redo"})
     ordered = sorted(posted)
+    if lost:
+        warns.append({"text": lost_text(kind, before, lost), "level": "lost"})
     if kind == "post":
         return f"{plural(len(rows), kind)}, exported {day_label(days[-1], today)}", warns
     if len(rows) >= COMMENT_LIMIT:
         reach = (dt.date.fromisoformat(days[-1]) - dt.date.fromisoformat(ordered[0])).days
-        if before and ordered[0] > before:
-            warns.append({"text": f"Comments posted between {day_label(before, today)} and "
-                                  f"{day_label(ordered[0], today)} weren't in any upload, so they're missing. "
-                                  "Upload more often.", "level": "note"})
         if reach < 30:
             back = plural(reach, "account") if reach else "less than a day"  # NOUNS["account"]: day, days
             warns.append({"text": f"Reddit's file only reaches back {back}, so these comments stop updating "
@@ -235,8 +273,10 @@ def plan_files(con: sqlite3.Connection, clients: list[dict], files: list[dict], 
                                  f"u/{who}. If it's the same account, fix the username.")
             continue
         digest = hashlib.sha1(f["text"].encode("utf-8")).hexdigest()
-        if rows and digest in seen:  # the same download twice ("… (1).csv"): only one is used. Empty
-            # downloads are alike for every account: two clients' are two files (same client: an older copy)
+        # The same download twice ("… (1).csv"): only one is used. Downloads without numbers are alike for every
+        # new account: two clients' are two files (same client: an older copy)
+        numbers = any(csvfiles.num(x[c]) for x in rows for c in ("Views", "Upvotes")) if kind == "account" else rows
+        if numbers and digest in seen:
             r.update(status="same_file", message=f"The same file as “{seen[digest]}”.")
             continue
         noun = NOUNS[kind][1]
@@ -324,7 +364,7 @@ def plan_files(con: sqlite3.Connection, clients: list[dict], files: list[dict], 
             continue
         own = owned[r["client"]] | {r["username"].lower()}
         day = r["export_day"]
-        saved, stored = False, None
+        saved, stored, lost = False, None, None
         try:
             stored = store.newest_stored(con, kind, own)
             before = store.fingerprint(con, kind, own, day)
@@ -334,6 +374,8 @@ def plan_files(con: sqlite3.Connection, clients: list[dict], files: list[dict], 
                               and day < stored), links=real)
             saved = True
             changed = store.fingerprint(con, kind, own, day) != before or (not rows and not recorded)
+            if kind != "account" and stored and day > stored:
+                lost = store.gap_between(con, kind, own, stored, day)
         except Exception as e:
             if not real:
                 raise
@@ -346,7 +388,7 @@ def plan_files(con: sqlite3.Connection, clients: list[dict], files: list[dict], 
             changed = True  # saved; only looking at what it added failed
             r["warnings"].append({"text": f"Saved, but Reddit Tracker couldn't check what it added: "
                                           f"{plain_error(e)}.", "level": "note"})
-        r["summary"], found = summarize(kind, rows, stored, today)
+        r["summary"], found = summarize(kind, rows, stored, today, lost)
         r["warnings"] = found + r["warnings"]
         if not changed:
             r.update(status="already", message="Already imported. Nothing new in it.")
@@ -382,13 +424,15 @@ def plan_files(con: sqlite3.Connection, clients: list[dict], files: list[dict], 
               "no_files": [c["id"] for c in active if not any(slots[c["id"]][k] for k in KINDS)]}
     if real:
         result["imported"] = len(imported)
-        result["receipt"] = receipt(con, active, owned, before_batch, imported, keys)
+        result["receipt"] = receipt(con, active, owned, before_batch, imported, keys, today)
     return result
 
 
-def receipt(con, active: list[dict], owned: dict, before: dict, imported: list[dict], keys: dict) -> list[dict]:
+def receipt(con, active: list[dict], owned: dict, before: dict, imported: list[dict], keys: dict,
+            today: dt.date) -> list[dict]:
     """Per client, what the import stored: '7 posts', '100 comments (14 new)', 'Account numbers up to …'
-    (each post or comment counted once, however many of the client's files list it)."""
+    (each post or comment counted once, however many of the client's files list it). missing: what this
+    import couldn't fill, or found to be lost."""
     out = []
     for c in active:
         mine = [r for r in imported if r["client"] == c["id"]]
@@ -406,7 +450,12 @@ def receipt(con, active: list[dict], owned: dict, before: dict, imported: list[d
                 lines.append(plural(n, kind) + (f" ({new} new)" if new else "") if n else f"no {NOUNS[kind][1]} yet")
         if any(r["report"] == "account" for r in mine):
             lines.append(f"Account numbers up to {abs_day(after['account_last'])}" if after else "Account numbers saved")
-        out.append({"client": c["id"], "name": c["name"], "lines": lines})
+        lost = [w["text"] for r in mine for w in r["warnings"] if w["level"] == "lost"]
+        try:
+            gone = [w["text"] for w in missing_notes(con, owned[c["id"]], today, [])]
+        except sqlite3.Error:
+            gone = []
+        out.append({"client": c["id"], "name": c["name"], "lines": lines, "missing": gone + lost})
     return out
 
 

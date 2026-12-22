@@ -23,7 +23,7 @@ for _folder in (HERE.parent, HERE):
 from fake_google import FakeClock, FakeGoogle  # noqa: E402
 from rt import sheets  # noqa: E402
 from rt.google import GoogleError  # noqa: E402
-from rt.sheets import SheetsJob, ShrinkError, tables_digest, write_tables  # noqa: E402
+from rt.sheets import OthersError, SheetsJob, ShrinkError, TabTaken, tables_digest, write_tables  # noqa: E402
 from rt.google import MESSAGES  # noqa: E402
 
 
@@ -68,6 +68,9 @@ class CountingGoogle:
 
     def get_meta(self, sheet_id, fields=None):
         return self.meta
+
+    def values_batch_get(self, sheet_id, ranges, columns=False):
+        return [[] for _ in ranges]
 
     def values_update(self, sheet_id, a1, values):
         self.sent += len(values)
@@ -139,7 +142,7 @@ class WriteTablesTests(Base):
         self.fake.set_rows(sheet, "content", table(28))
         self.fake.fail(r"content_history", method="PUT", status=400, message="Google failed on content_history")
         with self.assertRaises(GoogleError) as caught:
-            self.write(sheet, {"content": table(5), "content_history": table(2)})
+            self.write(sheet, {"content": table(5), "content_history": table(2)}, allow_shrink=True)
         self.assertIn("content_history", caught.exception.message)
         self.assertEqual(self.fake.values(sheet, "content"), table(5))  # no old rows below the new ones
 
@@ -155,45 +158,137 @@ class WriteTablesTests(Base):
         self.fake.set_rows(sheet, "content_history", table(89))
         history = Source(table(40))
         with mock.patch.object(sheets, "PART_BYTES", 200):
-            self.write(sheet, {"content": table(5), "content_history": history})
+            self.write(sheet, {"content": table(5), "content_history": history}, allow_shrink=True)
         self.assertEqual(self.fake.values(sheet, "content_history"), table(40))
         self.assertEqual(self.fake.grid(sheet, "content_history"), (41, 3))  # sized and trimmed by its len()
         puts = [c for c in self.fake.writes() if c[0] == "PUT" and "content_history" in c[1]]
         self.assertGreater(len(puts), 3)
 
-    def test_a_database_that_lost_its_history_never_wipes_a_sheet(self):
-        sheet = self.fake.make_sheet(tabs={"content": (301, 3)})
-        with self.assertRaises(ShrinkError) as caught:
-            self.write(sheet, {"content": table(100)})
-        self.assertIn("has 300 rows for these clients but Reddit Tracker on this computer has only 100",
-                      caught.exception.message)
-        self.assertEqual((caught.exception.code, caught.exception.before, caught.exception.after), ("shrink", 300, 100))
+    def holding(self, **tabs) -> str:
+        """A Sheet whose tabs hold these rows."""
+        sheet = self.fake.make_sheet(tabs={name: (len(rows), len(rows[0])) for name, rows in tabs.items()})
+        for name, rows in tabs.items():
+            self.fake.set_rows(sheet, name, rows)
+        return sheet
+
+    def refused(self, error: type, sheet: str, tables: dict, **kw):
+        """The write is refused with this error, and nothing in the Sheet changed."""
+        before = {n: self.fake.values(sheet, n) for n in self.fake.tab_names(sheet)}
+        with self.assertRaises(error) as caught:
+            self.write(sheet, tables, **kw)
+        self.assertEqual({n: self.fake.values(sheet, n) for n in self.fake.tab_names(sheet)}, before)
         self.assertEqual(self.fake.writes(), [])
-        self.assertEqual(self.fake.grid(sheet, "content"), (301, 3))
-        self.write(sheet, {"content": table(160)})  # a smaller cut is fine
-        self.assertEqual(self.fake.values(sheet, "content"), table(160))
-        big = self.fake.make_sheet(tabs={"content": (3734, 3)})  # paused clients explain a big one
-        self.write(big, {"content": table(1623)}, allow_drop=2110)
-        self.assertEqual(self.fake.grid(big, "content"), (1624, 3))
-        again = self.fake.make_sheet(tabs={"content": (301, 3)})  # "Replace anyway"
-        self.write(again, {"content": table(100)}, allow_shrink=True)
-        self.assertEqual(self.fake.grid(again, "content"), (101, 3))
+        return caught.exception
+
+    def test_rows_only_the_sheet_has_are_never_overwritten(self):
+        sheet = self.holding(content=table(300))
+        e = self.refused(ShrinkError, sheet, {"content": table(299)})  # one row is enough
+        self.assertEqual((e.code, e.tab, e.extra), ("shrink", "content", 1))
+        self.assertIn("This Sheet has 1 post or comment that Reddit Tracker on this computer doesn't have", e.message)
+        e = self.refused(ShrinkError, sheet, {"content": table(100)})
+        self.assertIn("has 200 posts and comments that", e.message)
+        other = [table(0)[0]] + [[f"x{i}", "", ""] for i in range(400)]  # more rows here, but other ones
+        self.assertEqual(self.refused(ShrinkError, sheet, {"content": other}).extra, 300)
+        self.write(sheet, {"content": table(100)}, allow_shrink=True)  # "Use this computer's numbers"
+        self.assertEqual(self.fake.grid(sheet, "content"), (101, 3))
+
+    def test_another_accounts_rows_go_only_when_this_computer_has_them(self):
+        head = ["item_key", "account"]
+        sheet = self.holding(content=[head, ["a1", "me"], ["b1", "Bolt"], ["b2", "bolt"], ["c1", "cedar"], ["x", ""]])
+        saved, asked = {"bolt": ["b1", "b2", "b3"], "cedar": []}, []
+
+        @contextlib.contextmanager
+        def others(users, tab):
+            asked.append((sorted(users), tab))
+            yield {tab: [head] + [[k, u] for u in sorted(users) for k in saved[u]]}
+        ours = {"content": [head, ["a1", "me"]]}
+        e = self.refused(OthersError, sheet, ours, users={"me"}, others=others)
+        self.assertEqual((e.code, e.accounts, asked), ("shrink", ["cedar"], [(["bolt", "cedar"], "content")]))
+        self.assertIn("also has numbers of u/cedar that Reddit Tracker on this computer doesn't have", e.message)
+        # said before the rows that are missing for its own accounts: adding the client comes first
+        self.refused(OthersError, sheet, {"content": [head, ["a2", "me"]]}, users={"me"}, others=others)
+        saved["cedar"] = ["c1"]
+        self.refused(ShrinkError, sheet, {"content": [head, ["a2", "me"]]}, users={"me"}, others=others)
+        self.write(sheet, ours, users={"me"}, others=others)
+        self.assertEqual(self.fake.values(sheet, "content"), [head, ["a1", "me"]])
+
+    def test_the_names_of_other_accounts(self):
+        for names, says in ((["a"], "u/a that"), (["a", "b"], "u/a and u/b that"),
+                            (["a", "b", "c", "d", "e"], "u/a, u/b, u/c and 2 more that")):
+            self.assertIn(f"numbers of {says}", OthersError(names).message)
+        self.assertIn("add the missing client", OthersError(["a"]).message)
+        self.assertIn("correct the username", OthersError(["a"], everyone=False).message)
+
+    def test_every_tab_is_looked_at(self):
+        days = ["account", "date", "views"]
+        past = ["export_date", "item_key", "kind", "account"]
+        sheet = self.holding(
+            content=[["item_key", "account"], ["t3_a", "Me"]],
+            account_daily=[days, ["Me", "2026-10-01", 5], ["ME", "2026-10-02", 6], ["Else", "2026-10-03", 7]],
+            content_history=[past, ["2026-10-01", "t3_a", "post", "Me"], ["2026-10-08", "t3_a", "post", "Me"]])
+        ours = {"content": [["item_key", "account"], ["t3_a", "me"]],
+                "account_daily": [days, ["me", "2026-10-01", 50], ["me", "2026-10-02", None]],
+                "content_history": [past, ["2026-10-01", "t3_a", "post", "me"], ["2026-10-08", "t3_a", "post", "me"]]}
+        day_short = {**ours, "account_daily": ours["account_daily"][:2] + [["me", "2026-10-09", 1]]}
+        e = self.refused(ShrinkError, sheet, day_short, users={"me"})
+        self.assertEqual((e.tab, e.extra), ("account_daily", 1))
+        self.assertIn("has 1 Account day that", e.message)
+        e = self.refused(ShrinkError, sheet, {**ours, "content_history": ours["content_history"][:2]}, users={"me"})
+        self.assertEqual((e.tab, e.extra), ("content_history", 1))
+        self.assertIn("has 1 row of earlier numbers that", e.message)
+        self.write(sheet, ours, users={"me"})  # everything is here too: other numbers for the same rows are fine
+        self.assertEqual(self.fake.values(sheet, "account_daily")[1:], [["me", "2026-10-01", 50],
+                                                                        ["me", "2026-10-02", ""]])
 
     def test_rows_of_other_accounts_may_go(self):
-        header = ["kind", "account", "views"]
-        mine = {"content": [header] + [["post", "Me", "1"]] * 3}
-
-        def sheet_with(accounts: list[str]) -> str:
-            sheet = self.fake.make_sheet(tabs={"content": (len(accounts) + 1, 3)})
-            self.fake.set_rows(sheet, "content", [header] + [["post", a, "1"] for a in accounts])
-            return sheet
-        copied = sheet_with(["Someone_Else"] * 300)
+        header = ["item_key", "account", "views"]
+        mine = {"content": [header] + [[f"m{i}", "Me", 1] for i in range(3)]}
+        copied = self.holding(content=[header] + [[f"s{i}", "Someone_Else", 1] for i in range(300)])
         self.write(copied, mine, users={"me"})
         self.assertEqual(self.fake.values(copied, "content"), mine["content"])
-        mixed = sheet_with(["Me"] * 250 + ["Someone_Else"] * 50)
-        with self.assertRaises(ShrinkError) as caught:
-            self.write(mixed, mine, users={"me"})
-        self.assertEqual((caught.exception.before, caught.exception.after), (250, 3))
+        self.fake.calls.clear()
+        mixed = self.holding(content=[header] + [[f"m{i}", "Me", 1] for i in range(250)]
+                             + [[f"s{i}", "Someone_Else", 1] for i in range(50)])
+        self.assertEqual(self.refused(ShrinkError, mixed, mine, users={"me"}).extra, 247)
+
+    def test_a_tab_that_holds_something_else_is_never_overwritten(self):
+        plan = self.holding(Content=[["Content plan", "Owner"], ["Launch post", "Jane"]])
+        for allow in (False, True):  # "Use this computer's numbers" is about our own rows only
+            e = self.refused(TabTaken, plan, OUT, allow_shrink=allow)
+            self.assertEqual(e.code, "tab_taken")
+            self.assertIn("a tab named “Content” with something else in it", e.message)
+        lower = self.holding(content=[["", "", ""], ["", "", ""], ["", "Launch post", ""]])  # row 1 is empty
+        self.refused(TabTaken, lower, OUT)
+        days = self.holding(account_daily=[["Monday", "9:00"]])
+        self.refused(TabTaken, days, OUT)
+        older = self.holding(content=[row[:2] for row in table(0)])  # an older version's narrower tab is ours
+        self.write(older, OUT)
+        self.assertEqual(self.fake.values(older, "content"), table(5))
+
+    def test_the_rows_are_compared_at_every_write(self):
+        sheet = self.fake.make_sheet()
+        wrote = self.write(sheet, OUT)["tabs"]
+        self.fake.calls.clear()
+        more = {**OUT, "content": table(6)}
+        wrote = self.write(sheet, more, wrote=wrote)["tabs"]
+        self.assertEqual(len([c for c in self.fake.calls if "/values" in c[1] and c[0] == "GET"]), 1)  # all tabs at once
+        self.fake.calls.clear()
+        self.refused(ShrinkError, sheet, OUT, wrote=wrote)
+        # another computer left as many rows as this one had written, but other ones
+        self.fake.set_rows(sheet, "content", [table(0)[0]] + [[f"x{i}", "", ""] for i in range(6)])
+        self.assertEqual(self.refused(ShrinkError, sheet, {**OUT, "content": table(9)}, wrote=wrote).extra, 6)
+        self.fake.set_rows(sheet, "content", [["", "", ""]] * 7)  # emptied by hand: filled again
+        self.write(sheet, more, wrote=wrote)
+        self.assertEqual(self.fake.values(sheet, "content"), table(6))
+
+    def test_a_tab_we_filled_may_have_a_changed_header(self):
+        sheet = self.fake.make_sheet()
+        wrote = self.write(sheet, OUT)["tabs"]
+        self.fake.set_rows(sheet, "content", [["My title", *table(0)[0][1:]], *table(5)[1:]])
+        self.fake.calls.clear()
+        self.refused(TabTaken, sheet, OUT)  # as far as this computer knows, someone else's
+        self.write(sheet, OUT, wrote=wrote)
+        self.assertEqual(self.fake.values(sheet, "content"), table(5))
 
     def test_cells_are_written_as_they_are(self):
         sheet = self.fake.make_sheet(tabs={"content": (2, 4)})
@@ -222,7 +317,9 @@ class WriteTablesTests(Base):
     def test_a_tab_of_ours_named_in_another_case_is_used(self):
         sheet = self.fake.make_sheet(tabs={"Content": (10, 3)})  # Google tab names don't care about case
         self.fake.set_rows(sheet, "Content", table(8))
-        self.write(sheet, OUT)
+        with self.assertRaises(ShrinkError):  # and looked at like any other
+            self.write(sheet, OUT)
+        self.write(sheet, OUT, allow_shrink=True)
         self.assertEqual(self.fake.tab_names(sheet), ["Content", "account_daily", "content_history"])
         self.assertEqual(self.fake.values(sheet, "Content"), table(5))
 
@@ -230,7 +327,7 @@ class WriteTablesTests(Base):
         sheet = self.fake.make_sheet(tabs={"content": (10, 3), "content_history": (50, 3)})
         self.fake.files[sheet].tab("content_history").frozen = 2  # Google needs a row below frozen ones
         self.fake.set_rows(sheet, "content_history", table(40))
-        self.write(sheet, OUT)  # content_history is only its header now
+        self.write(sheet, OUT, allow_shrink=True)  # content_history is only its header now
         self.assertEqual(self.fake.values(sheet, "content_history"), [table(0)[0], ["", "", ""], ["", "", ""]])
 
     def test_a_lost_reply_to_removing_the_empty_default_tab_is_not_a_failure(self):
@@ -315,7 +412,7 @@ class JobTests(Base):
         self.job = self.make_job()
 
     def build(self) -> list[dict]:
-        return [{"key": key, "name": name, "sheet_id": sheet, "allow_drop": 0, "users": None, "read_tables": ready(
+        return [{"key": key, "name": name, "sheet_id": sheet, "users": None, "read_tables": ready(
                  {"content": self.content[key], "account_daily": table(1, 2), "content_history": table(0)})}
                 for key, name, sheet in self.targets]
 
@@ -628,13 +725,14 @@ class JobTests(Base):
         self.assertEqual([h.reads for h in history.values()], [2, 2])
         self.assertEqual(len(self.fake.writes()), before)
         self.job.start(force=True)
-        self.wait()  # forced: written without reading it first
-        self.assertEqual([h.reads for h in history.values()], [3, 3])
+        self.wait()  # forced: not read to see whether it's unchanged, only to compare and to send
+        self.assertEqual([h.reads for h in history.values()], [4, 4])
         self.assertGreater(len(self.fake.writes()), before)
 
     def test_replace_anyway_works_once(self):
         self.fake.files[self.a].tabs[0].title = "content"
         self.fake.files[self.a].tabs[0].resize(301, 3)
+        self.fake.set_rows(self.a, "content", table(300))
         self.bump()
         self.job.start()
         state = self.wait()
@@ -846,7 +944,7 @@ class WriteLimitTests(Base):
         made = [self.google.create_spreadsheet(f"Reddit Tracker – Client {i}", [
             ("content", table(0)[0]), ("account_daily", table(0, 2)[0]), ("content_history", table(0)[0])])
             for i in range(12)]
-        targets = [{"key": f"c-{i}", "name": f"Client {i}", "sheet_id": m["id"], "allow_drop": 0, "users": None,
+        targets = [{"key": f"c-{i}", "name": f"Client {i}", "sheet_id": m["id"], "users": None,
                     "read_tables": ready({"content": table(5), "account_daily": table(4, 2),
                                           "content_history": table(0)})}
                    for i, m in enumerate(made)]

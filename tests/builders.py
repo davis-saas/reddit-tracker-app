@@ -12,6 +12,8 @@ optionally damaged the way Excel or Numbers damage it:
 Options of report(): bom=True (leading BOM), blank_lines=N (lines of commas at the end), crlf=True,
 excel="dates" | "numbers" (numbers of 1,000 or more get a separator) | "semicolons".
 
+without(text, "Total Shares", …) is that file after Reddit dropped those columns.
+
 Small classic files (account acme_jane): POSTS_CSV (two "Same title" posts on the same day, and a
 profile post on u/acme_jane), COMMENTS_CSV (c1 on acme_jane's profile with a blank Subreddit and
 Reply Count 3; c2 in r/test), ACCOUNT_CSV (2026-10-07 and 2026-10-08).
@@ -78,6 +80,15 @@ def comment_row(cid: str = "c1", title: str = "A post", sub: str = "r/test", pos
 def day_row(date: str, views: Number | None = 1, upvotes: Number | None = 0, followers: Number | None = 1) -> dict:
     """One day of an Account download."""
     return {"Date": date, "Views": views, "Upvotes": upvotes, "Followers": followers}
+
+
+def without(text: str, *columns: str) -> str:
+    """This file after Reddit dropped these columns."""
+    lines = list(csv.reader(io.StringIO(text, newline="")))
+    keep = [i for i, name in enumerate(lines[0]) if name not in columns]
+    out = io.StringIO()
+    csv.writer(out, lineterminator="\n").writerows([line[i] for i in keep] for line in lines)
+    return out.getvalue()
 
 
 def shift(day: str, days: int) -> str:

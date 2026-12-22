@@ -390,7 +390,7 @@ class RouteTests(Base):
         self.drop(POSTS, COMMENTS, ACCOUNT)
         self.wait_sheets()
         s = self.status()
-        self.assertEqual(set(s), {"app", "rev", "google", "clients", "all_sheet", "sheets", "last_import", "first_run",
+        self.assertEqual(set(s), {"app", "rev", "google", "clients", "all_sheet", "sheets", "last_import", "first_run", "database",
                                   "report"})
         self.assertEqual(set(s["app"]), {"version", "network", "remote", "data_dir", "links"})
         self.assertEqual(set(s["google"]) - {"test_mode"},
@@ -398,8 +398,8 @@ class RouteTests(Base):
         self.assertLessEqual({"ok", "message", "at"}, set(s["google"]["last"]))
         self.assertEqual(set(s["sheets"]), {"running", "done", "total", "pending", "finished_at", "next_retry_at"})
         c, = s["clients"]
-        self.assertEqual(set(c), {"id", "name", "username", "paused", "last", "items", "comment_reach",
-                                  "username_locked", "sheet"})
+        self.assertEqual(set(c), {"id", "name", "username", "paused", "last", "items", "upload_by",
+                                  "lost_after", "missing", "username_locked", "sheet"})
         self.assertEqual(set(c["sheet"]), {"id", "title", "url", "state", "updated_at", "message", "code", "fix",
                                            "report"})
         self.assertEqual(set(s["last_import"]), {"at", "receipt"})
@@ -415,7 +415,8 @@ class RouteTests(Base):
         self.assertEqual(int(q["ds.*.worksheetId"]),
                          self.app.job.sheet_status(c["sheet"]["id"])["tabs"]["content"])
         self.assertEqual(c["last"], {"post": "2026-10-08", "comment": "2026-10-08", "account": "2026-10-08"})
-        self.assertEqual((c["items"], c["comment_reach"], c["username_locked"]), (5, None, True))
+        self.assertEqual((c["items"], c["upload_by"], c["lost_after"], c["missing"], c["username_locked"]),
+                         (5, "2026-10-15", None, [], True))
         self.assertEqual((c["sheet"]["state"], c["sheet"]["title"]), ("ok", "Reddit Tracker – Acme Jane"))
         self.assertRegex(c["sheet"]["updated_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         self.assertRegex(s["last_import"]["at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
@@ -520,7 +521,7 @@ class RouteTests(Base):
         self.assertEqual(r["imported"], 3)
         self.assertEqual(r["sheets"], "not_signed_in")
         self.assertEqual(r["receipt"], [{"client": acme["id"], "name": "Acme Jane", "lines": [
-            "3 posts (3 new)", "2 comments (2 new)", "Account numbers up to Thu 8 Oct"]}])
+            "3 posts (3 new)", "2 comments (2 new)", "Account numbers up to Thu 8 Oct"], "missing": []}])
         s = self.status()
         self.assertEqual(s["last_import"]["receipt"], r["receipt"])
         self.assertTrue(s["sheets"]["pending"])
@@ -1098,6 +1099,7 @@ class SheetCardTests(unittest.TestCase):
     def test_fix_for_every_code(self):
         table = {"not_found": "choose", "trashed": "choose", "not_a_sheet": "choose", "excel_file": "choose",
                  "read_only": "choose", "rejected": "signin", "signed_out": "signin", "shrink": "replace",
+                 "tab_taken": "tab", "bad_numbers": None,
                  "too_big": "new", "drive_full": "new", "offline": "retry", "quota": "retry", "google_down": "retry",
                  "protected": "retry", "cert": "retry", "other": "retry", "storage_full": "retry", "api_off": None,
                  "app_refused": None, "too_much": None}
@@ -1273,6 +1275,20 @@ class KeepTheSheetsNumbersTests(Base):
         self.wait_sheets()
         self.assertEqual(self.fake.values(self.sid, "account_daily"), self.before["account_daily"])
 
+    def test_the_higher_account_numbers_stay(self):
+        """The copy put back has a day Reddit was still counting; the Sheet has its final numbers."""
+        final = [list(r) for r in self.before["account_daily"]]
+        con = sqlite3.connect(self.data / "reddit.db")
+        with con:
+            con.execute("UPDATE account_daily SET views=1, upvotes=0, followers=7 WHERE date=?", (final[-1][1],))
+            con.execute("UPDATE account_daily SET views=views+1000 WHERE date=?", (final[-2][1],))
+        con.close()
+        self.ok("/api/sheets/use-sheet", {"target": self.acme["id"]})
+        self.wait_sheets()
+        final[-2][2] += 1000
+        final[-1][4] = 7
+        self.assertEqual(self.fake.values(self.sid, "account_daily"), final)
+
     def test_a_sheet_laid_out_differently_is_refused_and_nothing_changes(self):
         self.fake.set_rows(self.sid, "content", [["Date", "Title", "Views"], ["2026-10-01", "Hi", "3"]])
         self.wipe()
@@ -1292,6 +1308,144 @@ class KeepTheSheetsNumbersTests(Base):
         self.fake.set_rows(self.sid, "account_daily", self.before["account_daily"][:1])
         r = self.post("/api/sheets/use-sheet", {"target": self.acme["id"]})
         self.assertEqual((r.status, r.body.get("code")), (422, "nothing_to_keep"), r)
+
+    def edit(self, tab: str, row: int, column: str, value) -> None:
+        """Change one cell of the Sheet, as a person would (row 1 is the header)."""
+        rows = [list(r) for r in self.fake.values(self.sid, tab)]
+        rows[row - 1][rows[0].index(column)] = value
+        self.fake.set_rows(self.sid, tab, rows)
+
+    def test_a_row_that_cant_be_read_stops_it_and_nothing_changes(self):
+        self.wipe()
+        for tab, column, value, says in (("content", "views", "about 50", "row 3 of its “content” tab has “about 50” "
+                                                                         "instead of a number"),
+                                         ("account_daily", "date", "1.10.2026", "row 3 of its “account_daily” tab has "
+                                                                                "“1.10.2026” instead of a date")):
+            self.edit(tab, 3, column, value)
+            r = self.post("/api/sheets/use-sheet", {"target": self.acme["id"]})
+            self.assertEqual((r.status, r.body["code"]), (422, "bad_sheet"))
+            self.assertIn(says, r.body["error"])
+            self.fake.set_rows(self.sid, tab, self.before[tab])
+        self.assertEqual(self.client(self.acme["id"])["items"], 0)
+        self.ok("/api/sheets/use-sheet", {"target": self.acme["id"]})
+        self.assertEqual(self.client(self.acme["id"])["items"], len(self.before["content"]) - 1)
+
+    def test_rows_that_cant_be_kept_are_named_so_it_never_goes_round_in_circles(self):
+        mine = ["post", "acme_jane", "2026-10-02", "2026-10", "r/test", "My own row"]
+        old = ["2026-10-01", "t1_gone", "comment", "acme_jane", "2026-09-30", 1, 5]
+        for tab, extra, says in (
+                ("content", [mine], "tab has no item_key"), ("content", [["Post", *mine[1:]]], "“Post” instead of post"),
+                ("account_daily", [["acme_jane", "", 5]], "tab has no date"),
+                ("content_history", [old], "tab has numbers of a post or comment that isn't in the “content” tab. "),
+                ("content_history", [old, ["2026-10-02", *old[1:]]], "tab (and 1 more like it). ")):
+            rows = self.before[tab]
+            self.fake.files[self.sid].tab(tab).resize(len(rows) + len(extra), len(rows[0]))
+            self.fake.set_rows(self.sid, tab, rows + extra)
+            self.ok("/api/sheets/check", {"target": self.acme["id"]})
+            self.wait_sheets()
+            self.assertEqual(self.client(self.acme["id"])["sheet"]["code"], "shrink")
+            r = self.post("/api/sheets/use-sheet", {"target": self.acme["id"]})
+            self.assertEqual((r.status, r.body["code"]), (422, "bad_sheet"), tab)
+            self.assertIn(f"row {len(rows) + 1} of its “{tab}” tab has ", r.body["error"])
+            self.assertIn(says, r.body["error"])
+            self.fake.files[self.sid].tab(tab).resize(len(rows), len(rows[0]))  # deleted, as the message says
+            self.ok("/api/sheets/use-sheet", {"target": self.acme["id"]})
+            self.wait_sheets()
+            self.assertEqual(self.client(self.acme["id"])["sheet"]["state"], "ok")
+
+    def test_a_sheet_that_holds_more_is_asked_about_then_kept(self):
+        self.wipe()
+        self.drop(("acme_jane Post Insights Report.csv", b.report("post", b.post_rows(3, prefix="New"))))
+        self.wait_sheets()
+        card = self.client(self.acme["id"])["sheet"]
+        self.assertEqual((card["code"], card["fix"]), ("shrink", "replace"))
+        self.assertEqual(self.fake.values(self.sid, "content"), self.before["content"])
+        self.ok("/api/sheets/use-sheet", {"target": self.acme["id"]})
+        self.wait_sheets()
+        self.assertEqual(self.client(self.acme["id"])["sheet"]["state"], "ok")
+        self.assertEqual(len(self.fake.data(self.sid, "content")), len(self.before["content"]) + 3)
+
+    def test_a_sheet_whose_tab_is_someone_elses(self):
+        other = self.fake.make_sheet("Plan", tabs={"Content": (20, 3)})
+        self.fake.set_rows(other, "Content", [["Our content plan", "Owner"], ["Launch", "Jane"]])
+        self.fake.files[other].granted.add("perm-jane")
+        self.app.update_sheets(lambda: self.app.settings.set_sheet(self.acme["id"], other, "Plan"))
+        self.wait_sheets()
+        card = self.client(self.acme["id"])["sheet"]
+        self.assertEqual((card["code"], card["fix"]), ("tab_taken", "tab"))
+        self.assertEqual(self.fake.values(other, "Content")[1][:2], ["Launch", "Jane"])
+        self.fake.files[other].tab("Content").title = "Plan"  # renamed, as the message says
+        self.ok("/api/sheets/check", {"target": self.acme["id"]})
+        self.wait_sheets()
+        self.assert_sheet(other, {"acme_jane"})
+
+    def test_one_clients_bad_numbers_never_stop_the_others(self):
+        bolt = self.add("bolt_bikes", "Bolt Bikes")
+        sid = self.ok("/api/sheets/new", {"target": bolt["id"]})["sheet"]["id"]
+        self.wait_sheets()
+        con = sqlite3.connect(self.data / "reddit.db")
+        with con:
+            con.execute("UPDATE pro_snapshots SET export_date='soon'")
+        con.close()
+        self.drop(BOLT_POSTS)
+        self.wait_sheets()
+        states = {c["name"]: (c["sheet"]["state"], c["sheet"]["code"]) for c in self.status()["clients"]}
+        self.assertEqual(states, {"Acme Jane": ("problem", "bad_numbers"), "Bolt Bikes": ("ok", None)})
+
+    def test_a_bad_date_in_the_history_never_stops_the_others(self):
+        bolt = self.add("bolt_bikes", "Bolt Bikes")
+        sid = self.ok("/api/sheets/new", {"target": bolt["id"]})["sheet"]["id"]
+        self.wait_sheets()
+        con = sqlite3.connect(self.data / "reddit.db")
+        with con:  # without numbers it changes nothing in "content": found only while the history is read
+            con.execute("INSERT INTO pro_snapshots SELECT '2026-9-9', item_key, NULL, NULL, NULL, NULL, NULL "
+                        "FROM pro_items LIMIT 1")
+        con.close()
+        for again in (False, True):  # with and without what the last write left
+            self.app.job.bump()
+            self.app.job.start(force=again)
+            self.wait_sheets()
+            self.assertEqual(self.client(self.acme["id"])["sheet"]["code"], "bad_numbers")
+        self.drop(BOLT_POSTS)
+        self.wait_sheets()
+        self.assertEqual(self.client(bolt["id"])["sheet"]["state"], "ok")
+        self.assertEqual(self.fake.values(self.sid, "content"), self.before["content"])
+        self.assert_sheet(sid, {"bolt_bikes"})
+        self.assertEqual(self.fake.values(self.sid, "content"), self.before["content"])
+
+
+class SignInCheckTests(Base):
+    def test_a_sign_in_google_ended_shows_before_the_next_import(self):
+        self.app.check_sign_in()  # never signed in: nothing to ask
+        self.assertEqual(self.fake.calls, [])
+        self.sign_in()
+        self.app.check_sign_in()
+        self.assertTrue(self.status()["google"]["signed_in"])
+        self.fake.offline = True
+        self.app.check_sign_in()  # no internet says nothing about the sign-in
+        self.assertTrue(self.status()["google"]["signed_in"])
+        self.fake.offline = False
+        self.fake.refresh_invalid = True
+        self.app.check_sign_in()
+        g = self.status()["google"]
+        self.assertEqual((g["signed_in"], g["problem"]), (False, "rejected"))
+        self.assertIn("Google ended", (self.data / "log.txt").read_text(encoding="utf-8"))
+
+    def test_it_goes_on_until_the_app_closes(self):
+        seen, again = [], threading.Event()
+
+        def check():
+            seen.append(1)
+            if len(seen) == 3:
+                again.set()
+        with mock.patch.object(self.app, "check_sign_in", check), mock.patch.object(server, "SIGN_IN_HOURS", 0.001 / 3600):
+            thread = threading.Thread(target=self.app.keep_checking_sign_in, daemon=True)
+            thread.start()
+            self.assertTrue(again.wait(5))
+            self.app.close()
+            thread.join(5)
+        self.assertFalse(thread.is_alive())
+
 
 if __name__ == "__main__":
     unittest.main()

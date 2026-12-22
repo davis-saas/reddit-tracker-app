@@ -25,6 +25,12 @@ COLUMNS = {
                 "Total Shares", "Total Awards", "Comment Published Date", "Permalink"),
     "account": ("Date", "Views", "Upvotes", "Followers"),
 }
+# Without these a report can't be stored; if Reddit drops any other column, the rest still is
+NEEDED = {
+    "post": ("Date", "Post Title", "Subreddit", "Total Views", "Post Published Date"),
+    "comment": ("Date", "Total Views", "Comment Published Date", "Permalink"),
+    "account": ("Date", "Views"),
+}
 DATE_COLUMNS = ("Date", "Post Published Date", "Comment Published Date")
 NUMBER_COLUMNS = ("Total Views", "Upvote Rate", "Total Comments", "Reply Count", "Total Shares", "Total Awards",
                   "Views", "Upvotes", "Followers")
@@ -47,6 +53,11 @@ class ReportError(ValueError):
         self.detail = re.sub(r"\. Use the file exactly.*$", "", message)
 
 
+class Rows(list):
+    """A report's rows. missing: the less important columns its file didn't have (blank in every row)."""
+    missing: tuple = ()
+
+
 def account_from_filename(name: str) -> str | None:
     """The Reddit username in one of Reddit's file names (or a kept copy's), else None."""
     m = REPORT_NAME.match(name)
@@ -56,10 +67,12 @@ def account_from_filename(name: str) -> str | None:
 def report_kind(header: list[str]) -> str | None:
     if "Post Published Date" in header:
         return "post"
-    if "Comment Published Date" in header:
+    if "Comment Published Date" in header or "Permalink" in header:
         return "comment"
-    if "Followers" in header:
+    if "Followers" in header or {"Date", "Views", "Upvotes"} <= set(header):
         return "account"
+    if "Post Title" in header:  # Reddit's Posts file without its date column: say so, not "not a report"
+        return "post"
     return None
 
 
@@ -89,8 +102,9 @@ def iso_date(s: str | None) -> str:
 
 
 def read_report_text(text: str) -> tuple[str, list[dict]]:
-    """Check a Reddit Pro download: (kind, rows). Raises ReportError saying what's wrong before
-    anything is stored. A header-only file is fine (rows == [])."""
+    """Check a Reddit Pro download: (kind, Rows). Raises ReportError saying what's wrong before
+    anything is stored. A header-only file is fine (rows == []), and so is one without a column that
+    isn't NEEDED: its values are blank, and a blank never replaces a saved number."""
     if "\0" in text:  # Python 3.11+ csv no longer refuses NUL bytes, so check on every version
         raise ReportError("not_csv", f"not a plain CSV file (line contains NUL). {AS_EXPORTED}")
     try:
@@ -107,10 +121,12 @@ def read_report_text(text: str) -> tuple[str, list[dict]]:
         shown = re.sub(r"[^\x20-\x7e]", "?", ", ".join(header))[:120]
         raise ReportError("not_report", f"not a Reddit Pro report (its columns: {shown or 'none, the file is empty'})")
     missing = [c for c in COLUMNS[kind] if c not in header]
-    if missing:
-        raise ReportError("missing_column", f"not a complete Reddit Pro {kind} report: no {', '.join(missing)} "
+    needed = [c for c in missing if c in NEEDED[kind]]
+    if needed:
+        raise ReportError("missing_column", f"not a complete Reddit Pro {kind} report: no {', '.join(needed)} "
                                             f"column. {AS_EXPORTED}")
-    rows = []
+    rows = Rows()
+    rows.missing = tuple(missing)
     for i, r in enumerate(raw, start=2):  # row 1 is the header, as a spreadsheet numbers them
         values = [v for k, v in r.items() if k is not None]
         if not any((v or "").strip() for v in values):
@@ -134,6 +150,7 @@ def read_report_text(text: str) -> tuple[str, list[dict]]:
                 raise ValueError(f"{r['Permalink']!r} isn't a link to a Reddit comment")
         except ValueError as e:
             raise ReportError(code, f"row {i}: {e}. {AS_EXPORTED}") from None
+        r.update(dict.fromkeys(missing, ""))
         rows.append(r)
     return kind, rows
 

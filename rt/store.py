@@ -6,17 +6,21 @@ lower-case Reddit usernames (an empty set matches nobody).
 """
 from __future__ import annotations
 
+import contextlib
 import csv
 import datetime as dt
 import hashlib
 import io
 import itertools
+import json
+import math
 import operator
 import re
 import sqlite3
 from pathlib import Path
-from typing import Iterable, Iterator
+from typing import Callable, Iterable, Iterator
 
+from . import paths
 from .csvfiles import COMMENT_LIMIT, num
 
 SCHEMA_VERSION = "1"
@@ -52,6 +56,13 @@ SCHEMA += SCHEMA_INDEXES
 FOREIGN = ("This data folder holds a database from another program. Move it away or start Reddit Tracker "
            "with another --data folder.")
 BACKUP_PREFIX = "reddit-before-import."
+TROUBLE = "database_trouble"  # in meta: this database replaced a damaged or missing one (trouble)
+SAME_COPY = "same_copy"  # in meta: the copy made right after one was put back (same_copy)
+KEEP_NEWEST, KEEP_WEEKS, KEEP_MONTHS = 5, 8, 12  # which of these copies stay (_kept)
+UPLOAD_EVERY_DAYS = 7
+ACCOUNT_LAG_DAYS = 2  # an Account download's newest day is up to this long before the day it was made
+PAST_YEAR_DAYS = 360  # how far back a new Account download reaches with Past year chosen, to be safe
+EMPTY_DAYS = "empty_days:"  # + username, in meta: days Reddit's own Account file has no numbers for
 
 
 class ForeignDatabase(Exception):
@@ -111,23 +122,86 @@ def memory_copy(con: sqlite3.Connection) -> sqlite3.Connection:
     return mem
 
 
-def backup_db(con: sqlite3.Connection, backups_dir: Path, keep: int = 5) -> Path:
-    """reddit-before-import.<n>.db with an increasing n (clocks can jump), newest `keep` kept."""
-    backups_dir = Path(backups_dir)
-    backups_dir.mkdir(parents=True, exist_ok=True)
+def backup_files(backups_dir: Path) -> dict[int, Path]:
+    """{number: path} of the copies backup_db made."""
     found = {}
-    for p in backups_dir.glob(BACKUP_PREFIX + "*.db"):
+    for p in Path(backups_dir).glob(BACKUP_PREFIX + "*.db"):
         seq = p.name[len(BACKUP_PREFIX):-3]
         if seq.isdigit():
             found[int(seq)] = p
-    dest = backups_dir / f"{BACKUP_PREFIX}{max(found, default=0) + 1}.db"
+    return found
+
+
+def copy_db(con: sqlite3.Connection, dest: Path) -> None:
+    """The whole database copied to one new file (no -wal beside it, whatever con uses)."""
     out = sqlite3.connect(str(dest))
     try:
         con.backup(out)
+        out.execute("PRAGMA journal_mode=DELETE")
     finally:
         out.close()
-    for seq in sorted(found)[:max(0, len(found) + 1 - keep)]:
-        found[seq].unlink()
+        for end in ("-wal", "-shm"):  # some SQLite versions leave an empty one behind; dest needs neither now
+            with contextlib.suppress(OSError):
+                Path(f"{dest}{end}").unlink()
+
+
+def _kept(found: dict[int, Path]) -> set[int]:
+    """Which copies stay: the newest KEEP_NEWEST, and the first one of each of the last KEEP_WEEKS weeks and
+    KEEP_MONTHS months that have any (several clients imported one by one use up the newest ones in a day)."""
+    keep, weeks, months = set(sorted(found)[-KEEP_NEWEST:]), {}, {}
+    for seq in sorted(found, reverse=True):  # so the first copy of each week or month ends up in its place
+        day = dt.date.fromtimestamp(found[seq].stat().st_mtime)
+        weeks[day.isocalendar()[:2]] = months[(day.year, day.month)] = seq
+    for firsts, n in ((weeks, KEEP_WEEKS), (months, KEEP_MONTHS)):
+        keep.update(firsts[k] for k in sorted(firsts)[-n:])
+    return keep
+
+
+def trouble(con: sqlite3.Connection) -> dict | None:
+    """{"problem": "damaged" or "missing", "copy": the copy to offer or None} until a copy is put back or the
+    person carries on without (backup.start_database writes it)."""
+    row = con.execute("SELECT value FROM meta WHERE key=?", (TROUBLE,)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def note_same_copy(con: sqlite3.Connection, number: int) -> None:
+    con.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (SAME_COPY, str(number)))
+    con.commit()
+
+
+def same_copy(con: sqlite3.Connection) -> int | None:
+    """The number of the copy that was made right after an earlier one was put back. It holds what the next copy
+    holds or, while it's the newest, what the database holds: every change makes a copy first."""
+    row = con.execute("SELECT value FROM meta WHERE key=?", (SAME_COPY,)).fetchone()
+    return int(row[0]) if row else None
+
+
+def backup_db(con: sqlite3.Connection, backups_dir: Path, spare: Path | None = None) -> Path:
+    """reddit-before-import.<n>.db with an increasing n (clocks can jump); older ones go (_kept), but never
+    `spare` or the one offered after a loss. Made under another name first: a copy cut off half-way never looks
+    like a good one."""
+    backups_dir = Path(backups_dir)
+    backups_dir.mkdir(parents=True, exist_ok=True)
+    found = backup_files(backups_dir)
+    dest, half = backups_dir / f"{BACKUP_PREFIX}{max(found, default=0) + 1}.db", backups_dir / "reddit-copying.tmp"
+    try:
+        half.unlink(missing_ok=True)
+        copy_db(con, half)
+        paths.replace(half, dest)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            half.unlink(missing_ok=True)
+        raise
+    found = backup_files(backups_dir)
+    offered = ((trouble(con) or {}).get("copy") or {}).get("id")
+    try:
+        for seq in set(found) - _kept(found) - {offered}:
+            if found[seq] != spare:
+                found[seq].unlink()
+                for end in ("-wal", "-shm"):  # beside a copy from version 1.0 once it was looked into
+                    Path(f"{found[seq]}{end}").unlink(missing_ok=True)
+    except OSError:
+        pass  # only tidying: one that's open or locked goes next time
     return dest
 
 
@@ -151,6 +225,7 @@ def upsert_item(con, key, kind, account, subreddit, title, item_type, published,
            VALUES (?,?,?,?,?,?,?,?)
            ON CONFLICT(item_key) DO UPDATE SET item_type=COALESCE(excluded.item_type, item_type),
            subreddit=COALESCE(NULLIF(excluded.subreddit, ''), subreddit),
+           title=COALESCE(NULLIF(title, ''), excluded.title),
            url=COALESCE(excluded.url, url)""",
         (key, kind, account, subreddit, title, item_type, published, url))
 
@@ -169,6 +244,18 @@ def snapshot_values(con, export_date, key, views, upvote_rate, replies, shares, 
            shares=max(COALESCE(excluded.shares, shares), COALESCE(shares, excluded.shares)),
            awards=max(COALESCE(excluded.awards, awards), COALESCE(awards, excluded.awards))""",
         (export_date, key, views, upvote_rate, replies, shares, awards))
+
+
+def save_day(con, account, day, views, upvotes, followers, newer: bool = True, higher: bool = False) -> None:
+    """An Account day's numbers. newer: they replace the saved ones (a blank never replaces a number);
+    otherwise they only fill in what's missing. higher: where both are known, the higher views and upvotes stay
+    (Reddit counts a day's numbers for some days more, so the lower ones are from an earlier download)."""
+    first, second = ("excluded.", "") if newer else ("", "excluded.")
+    both = {c: f"COALESCE({first}{c}, {second}{c})" for c in ("views", "upvotes", "followers")}
+    if higher:
+        both.update({c: f"max({both[c]}, COALESCE({second}{c}, {first}{c}))" for c in ("views", "upvotes")})
+    con.execute("INSERT INTO account_daily VALUES (?,?,?,?,?) ON CONFLICT(account, date) DO UPDATE SET " +
+                ", ".join(f"{c}={value}" for c, value in both.items()), (account, day, views, upvotes, followers))
 
 
 def canonical_user(con: sqlite3.Connection, name: str, configured: Iterable[str] = ()) -> str:
@@ -233,7 +320,7 @@ def import_rows(con: sqlite3.Connection, username: str, kind: str, rows: list[di
                 if seen[key] > 1:
                     key = f"{key}-{seen[key]}"
                 upsert_item(con, key, "post", account, r["Subreddit"], r["Post Title"],
-                            r["Post Type"], r["Post Published Date"])
+                            r["Post Type"] or None, r["Post Published Date"])
                 snapshot_values(con, r["Date"], key, num(r["Total Views"]), num(r["Upvote Rate"]),
                                 num(r["Total Comments"]), num(r["Total Shares"]), num(r["Total Awards"]))
             elif kind == "comment":
@@ -242,16 +329,18 @@ def import_rows(con: sqlite3.Connection, username: str, kind: str, rows: list[di
                 sub = r["Subreddit"] or (re.search(r"/(r/[^/]+)/", url) or re.search(r"/(user/[^/]+)/", url)
                                          or [None, ""])[1]
                 upsert_item(con, key, "comment", account, sub, r["Post Title"],
-                            r["Comment Type"].lower(), r["Comment Published Date"], url)
+                            r["Comment Type"].lower() or None, r["Comment Published Date"], url)
                 # Reddit Pro's "Reply Count" counts the comment itself
                 replies = num(r["Reply Count"])
                 snapshot_values(con, r["Date"], key, num(r["Total Views"]), num(r["Upvote Rate"]),
                                 max(replies - 1, 0) if replies is not None else None,
                                 num(r["Total Shares"]), num(r["Total Awards"]))
             else:
-                con.execute(f"INSERT OR {'IGNORE' if fill_only else 'REPLACE'} INTO account_daily VALUES (?,?,?,?,?)",
-                            (account, r["Date"], num(r["Views"]), num(r["Upvotes"]), num(r["Followers"])))
-        if kind != "account" and links:
+                save_day(con, account, r["Date"], num(r["Views"]), num(r["Upvotes"]), num(r["Followers"]),
+                         newer=not fill_only)
+        if kind == "account":
+            note_empty_days(con, account, {r["Date"] for r in rows})
+        elif links:
             fill_post_links(con, account)
         con.commit()
     except BaseException:
@@ -300,7 +389,8 @@ def match_counts(con: sqlite3.Connection, kind: str, rows: list[dict]) -> dict[s
 def account_agreement(con: sqlite3.Connection, rows: list[dict], users: set | None = None) -> dict[str, tuple]:
     """{lower-case username: (days whose numbers agree with the Account report, days compared)}.
     The report's newest 3 days (still changing) and days neither side has views on are left out;
-    a day only one side has views on is a disagreement."""
+    a day only one side has views on is a disagreement. Upvotes or followers only one side has (Reddit
+    dropped the column) don't count either way."""
     newest = set(sorted({r["Date"] for r in rows})[-3:])
     mine = {r["Date"]: (num(r["Views"]), num(r["Upvotes"]), num(r["Followers"]))
             for r in rows if r["Date"] not in newest}
@@ -308,7 +398,9 @@ def account_agreement(con: sqlite3.Connection, rows: list[dict], users: set | No
     for user, day, *numbers in con.execute("SELECT lower(account), date, views, upvotes, followers FROM account_daily"):
         if day in mine and (users is None or user in users) and (numbers[0] or mine[day][0]):
             agree, both = out.get(user, (0, 0))
-            out[user] = (agree + (tuple(numbers) == mine[day]), both + 1)
+            same = numbers[0] == mine[day][0] and all(
+                a == b for a, b in zip(numbers[1:], mine[day][1:]) if a is not None and b is not None)
+            out[user] = (agree + same, both + 1)
     return out
 
 
@@ -390,11 +482,126 @@ def ever_imported(con) -> bool:
     return bool(con.execute("SELECT 1 FROM uploads LIMIT 1").fetchone())
 
 
+# ---------------------------------------------------------------- What's missing, and when to upload next
+
+def _shift(day: str, days: int) -> str:
+    return (dt.date.fromisoformat(day) + dt.timedelta(days=days)).isoformat()
+
+
+def _empty_days(con, account: str) -> set:
+    row = con.execute("SELECT value FROM meta WHERE key=?", (EMPTY_DAYS + account.lower(),)).fetchone()
+    return set(json.loads(row[0])) if row else set()
+
+
+def note_empty_days(con, account: str, days: set) -> None:
+    """Remember the days an Account download skips (between its first and last): Reddit has no numbers for
+    them, so nobody is asked to download them again. Never commits: import_rows does."""
+    if not days:
+        return
+    first, last = min(days), max(days)
+    span = (dt.date.fromisoformat(last) - dt.date.fromisoformat(first)).days
+    skipped = {_shift(first, i) for i in range(span)} - days
+    known = _empty_days(con, account)
+    if not skipped <= known:
+        con.execute("INSERT OR REPLACE INTO meta VALUES (?,?)",
+                    (EMPTY_DAYS + account.lower(), json.dumps(sorted(known | skipped))))
+
+
+def missing_days(con, users: set, today: dt.date) -> list[str]:
+    """Account days missing between the first and last ones saved, that a new Past year download can still
+    bring back (not the ones Reddit's own file skipped)."""
+    u = sorted(users)
+    oldest = (today - dt.timedelta(days=PAST_YEAR_DAYS)).isoformat()
+    first = con.execute(f"SELECT MIN(date) FROM account_daily WHERE lower(account) IN ({marks(len(u))})",
+                        u).fetchone()[0]
+    if not first:
+        return []
+    have = {r[0] for r in con.execute(f"SELECT date FROM account_daily WHERE date >= ? AND lower(account) IN "
+                                      f"({marks(len(u))})", [oldest, *u])}
+    if not have:
+        return []
+    start = max(first, oldest)
+    span = (dt.date.fromisoformat(max(have)) - dt.date.fromisoformat(start)).days
+    if len(have) > span:  # nothing missing: the usual case
+        return []
+    empty = set().union(*(_empty_days(con, name) for name in u))
+    return [d for d in (_shift(start, i) for i in range(span)) if d not in have and d not in empty]
+
+
+def gap_between(con, kind: str, users: set, before: str, day: str) -> str | None:
+    """Reddit's Posts and Comments files list only the newest 100. When `day`'s export is full, starts no
+    earlier than the export `before` it and shares nothing with it, whatever was posted in between may be in
+    neither: the oldest posting day in it. None: nothing was lost."""
+    u = sorted(users)
+    who = f"i.kind=? AND lower(i.account) IN ({marks(len(u))})"
+    n, oldest = con.execute(f"SELECT COUNT(*), MIN(i.published) FROM pro_snapshots s JOIN pro_items i ON "
+                            f"i.item_key=s.item_key WHERE s.export_date=? AND {who}", [day, kind, *u]).fetchone()
+    if n < COMMENT_LIMIT or oldest < before:
+        return None
+    shared = con.execute(f"SELECT 1 FROM pro_snapshots s JOIN pro_snapshots b ON b.export_date=? AND "
+                         f"b.item_key=s.item_key JOIN pro_items i ON i.item_key=s.item_key "
+                         f"WHERE s.export_date=? AND {who} LIMIT 1", [before, day, kind, *u]).fetchone()
+    return None if shared else oldest
+
+
+def lost_periods(con, users: set, since: str) -> list[tuple]:
+    """[(kind, from, to)]: the times between two exports from which posts or comments may be missing
+    (gap_between), for the exports since that day. Reads the snapshots, so it's never asked on every poll."""
+    u = sorted(users)
+    out = []
+    for kind in ("post", "comment"):
+        days = [r[0] for r in con.execute(
+            f"SELECT DISTINCT s.export_date FROM pro_items i CROSS JOIN pro_snapshots s ON s.item_key=i.item_key "
+            f"WHERE i.kind=? AND lower(i.account) IN ({marks(len(u))}) ORDER BY 1", [kind, *u])]
+        for before, day in zip(days, days[1:]):
+            to = gap_between(con, kind, users, before, day) if day >= since else None
+            if to:
+                out.append((kind, before, to))
+    return out
+
+
+def lost_after(con, users: set, uploaded: dict) -> str | None:
+    """The day after which posts or comments written since the last upload may be lost, at the busiest pace of
+    the last 8 weeks: Reddit's files list only the newest 100. None: not within a month of that upload."""
+    u = sorted(users)
+    days = []
+    for kind in ("post", "comment"):
+        last = uploaded.get(kind)
+        if not last:
+            continue
+        counts = dict(con.execute(
+            f"SELECT published, COUNT(*) FROM pro_items WHERE kind=? AND published >= ? AND lower(account) IN "
+            f"({marks(len(u))}) GROUP BY published", [kind, _shift(last, -55), *u]))
+        if not counts:
+            continue
+        week = max(sum(counts.get(_shift(d, i), 0) for i in range(7)) for d in counts)
+        lasts = COMMENT_LIMIT * 7 // week  # days in which 100 more are written
+        written, newest = 0, max(counts)
+        for d in sorted(counts, reverse=True):  # the newest 100 themselves may span less than a week
+            written += counts[d]
+            if written >= COMMENT_LIMIT:
+                lasts = min(lasts, (dt.date.fromisoformat(newest) - dt.date.fromisoformat(d)).days + 1)
+                break
+        if lasts <= 31:
+            days.append(_shift(last, max(lasts - 1, 1)))
+    return min(days, default=None)
+
+
+def upload_by(last: dict, lost: str | None) -> str | None:
+    """The day to upload this client's reports again: a week after the oldest of its three newest uploads
+    (Account files end a day or two before they're downloaded), or sooner when posts or comments would be
+    lost before that. None until all three were uploaded."""
+    if not all(last.get(k) for k in ("post", "comment", "account")):
+        return None
+    week = _shift(min(last["post"], last["comment"], _shift(last["account"], ACCOUNT_LAG_DAYS)), UPLOAD_EVERY_DAYS)
+    return min(week, lost) if lost else week
+
+
 def client_activity(con, users: set) -> dict:
-    """The newest day of each report uploaded for these usernames, how many posts and comments are
-    saved, and how many days the newest 100 comments reach back (None below 100 comments). Asked on
-    every status poll, so it never reads the snapshots: every import notes its upload (its file's
-    newest day) together with its rows."""
+    """The newest day of each report uploaded for these usernames, how many posts and comments are saved,
+    the day to upload again by, and the day after which posts or comments may be lost. Asked on every
+    status poll, so it never reads the snapshots: every import notes its upload (its file's newest day)
+    together with its rows."""
     u = sorted(users)
     uploaded = dict(con.execute(f"SELECT kind, MAX(export_date) FROM uploads WHERE lower(account) IN "
                                 f"({marks(len(u))}) GROUP BY kind", u))
@@ -402,11 +609,8 @@ def client_activity(con, users: set) -> dict:
     out["account"] = newest_stored(con, "account", users)
     out["items"] = con.execute(f"SELECT COUNT(*) FROM pro_items WHERE lower(account) IN ({marks(len(u))})",
                                u).fetchone()[0]
-    published = [r[0] for r in con.execute(
-        f"SELECT published FROM pro_items WHERE kind='comment' AND lower(account) IN ({marks(len(u))}) "
-        f"ORDER BY published DESC LIMIT {COMMENT_LIMIT}", u)]
-    out["comment_reach"] = ((dt.date.fromisoformat(published[0]) - dt.date.fromisoformat(published[-1])).days
-                            if len(published) >= COMMENT_LIMIT and out["comment"] else None)
+    out["lost_after"] = lost_after(con, users, out)
+    out["upload_by"] = upload_by(out, out["lost_after"])
     return out
 
 
@@ -438,11 +642,11 @@ COMMENT_LABEL = "💬 Comment in: "  # comments carry their thread's title, so t
 HISTORY_ITEM = "item_key, kind, account, published"  # all content_history needs: less to hold while it's read
 
 
-def _who(users: set | None, column: str = "account") -> tuple[str, list]:
+def _who(users: set | None) -> tuple[str, list]:
     """SQL that keeps these usernames' rows (None: everyone), with its arguments."""
     if users is None:
         return "1", []
-    return (f"lower({column}) IN ({marks(len(users))})", sorted(users)) if users else ("0", [])
+    return (f"lower(account) IN ({marks(len(users))})", sorted(users)) if users else ("0", [])
 
 
 def _views_since(con: sqlite3.Connection, who: tuple) -> dict:
@@ -527,20 +731,48 @@ class SheetLayoutError(Exception):
     """A Sheet whose tabs aren't the ones Reddit Tracker writes (their headers differ)."""
 
 
-def _num(v):
-    if v is None or v == "":
+class SheetValueError(ValueError):
+    """A Sheet's row holds something that can't be a number or a date where one belongs."""
+
+
+def _sheet_number(v) -> float | None:
+    if v is None or str(v).strip() == "":
         return None
     try:
-        return float(v)
-    except (TypeError, ValueError):
-        return None
+        n = float(v) if not isinstance(v, bool) else None
+    except ValueError:
+        n = None
+    if n is None or not math.isfinite(n):
+        raise SheetValueError(f"“{v}” instead of a number")
+    return n
+
+
+def _sheet_day(v) -> str:
+    """A date as Reddit Tracker writes it (2026-10-28); blank stays blank."""
+    day = "" if v is None else str(v).strip()
+    if day and not (re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) and _is_day(day)):
+        raise SheetValueError(f"“{day}” instead of a date like 2026-10-28")
+    return day
+
+
+def _is_day(day: str) -> bool:
+    try:
+        return bool(dt.date.fromisoformat(day))
+    except ValueError:
+        return False
+
+
+def _sheet_text(v) -> str:
+    """Text; a title like 2026 may come as a number."""
+    return "" if v is None else str(int(v)) if isinstance(v, float) and v.is_integer() else str(v)
 
 
 def import_sheet_tables(con: sqlite3.Connection, users: dict, content: list, history: list, account: list) -> dict:
     """Take back the numbers a Reddit Tracker Sheet holds (its three tabs as lists of rows, header first) for
     these usernames ({lower-case: spelling to store}). What this computer already has wins: nothing saved
-    is replaced or lowered. Rows of other accounts are left out. Returns {"items", "snapshots", "days"}.
-    Never commits."""
+    is replaced or lowered. Rows of other accounts are left out. A row that can't be read refuses the whole
+    Sheet (SheetValueError): it would be gone from the Sheet at the next write. Returns {"items", "snapshots",
+    "days"}. Never commits."""
     for tab, rows, header in (("content", content, CONTENT), ("content_history", history, HISTORY),
                               ("account_daily", account, ["account", "date", "views", "upvotes", "followers"])):
         if rows and [str(h).strip() for h in rows[0][:len(header)]] != header:
@@ -549,48 +781,79 @@ def import_sheet_tables(con: sqlite3.Connection, users: dict, content: list, his
     mine = lambda name: users.get(str(name or "").lower())  # noqa: E731
     seen = {"items": 0, "snapshots": 0, "days": 0}
     newest: dict = {}
-    for r in content[1:]:
-        (kind, acct, posted, _, sub, title, text, itype, as_of, views, rate, replies, shares, awards,
-         _7, _14, _30, url, key) = pad(r, len(CONTENT))
-        who = mine(acct)
-        if not who or not key or kind not in ("post", "comment") or not posted:
-            continue
-        if kind == "comment" and str(title).startswith(COMMENT_LABEL):
-            title = title[len(COMMENT_LABEL):]
-        upsert_item(con, key, kind, who, sub, title, itype or None, posted, url or None)
-        if text:
-            con.execute("UPDATE pro_items SET text=? WHERE item_key=? AND COALESCE(text, '')=''", (text, key))
-        seen["items"] += 1
-        if as_of:
-            snapshot_values(con, as_of, key, *map(_num, (views, rate, replies, shares, awards)))
-            seen["snapshots"] += 1
-            newest[(who, kind)] = max(newest.get((who, kind), ""), as_of)
-    known = {r[0] for r in con.execute("SELECT item_key FROM pro_items")}
-    for r in history[1:]:
-        day, key, kind, acct, _, _, views, rate, replies, shares, awards = pad(r, len(HISTORY))
-        who = mine(acct)
-        if not who or key not in known or not day:
-            continue
-        snapshot_values(con, day, key, *map(_num, (views, rate, replies, shares, awards)))
-        seen["snapshots"] += 1
-        newest[(who, kind)] = max(newest.get((who, kind), ""), day)
-    for r in account[1:]:
-        acct, day, views, upvotes, followers = pad(r, 5)
-        who = mine(acct)
-        if not who or not day:
-            continue
-        con.execute("INSERT OR IGNORE INTO account_daily VALUES (?,?,?,?,?)",
-                    (who, day, _num(views), _num(upvotes), _num(followers)))
-        seen["days"] += 1
+    at = ("", 0)
+
+    def rows_of(tab: str, rows: list, n: int) -> Iterator[list]:
+        nonlocal at
+        for i, r in enumerate(rows[1:], 2):  # row 1 is the header
+            at = (tab, i)
+            yield pad(r, n)
+    try:
+        _take_back(con, rows_of, mine, content, history, account, seen, newest)
+    except SheetValueError as e:
+        raise SheetValueError(f"row {at[1]} of its “{at[0]}” tab has {e}") from None
     for (who, kind), day in newest.items():  # so each client's page shows when its numbers are from
         record_upload(con, who, kind, day, 0)
     return seen
 
 
-def sheet_targets(con: sqlite3.Connection, settings_data: dict) -> list[dict]:
+def _take_back(con, rows_of: Callable, mine: Callable, content: list, history: list, account: list, seen: dict,
+               newest: dict) -> None:
+    """import_sheet_tables' rows, one by one."""
+    for r in rows_of("content", content, len(CONTENT)):
+        (kind, acct, posted, _, sub, title, text, itype, as_of, views, rate, replies, shares, awards,
+         _7, _14, _30, url, key) = r
+        who = mine(acct)
+        if not who:
+            continue
+        if kind not in ("post", "comment"):
+            raise SheetValueError(f"“{kind}” instead of post or comment")
+        for name, value in (("posted_date", posted), ("item_key", key)):
+            if not _sheet_text(value).strip():
+                raise SheetValueError(f"no {name}")
+        posted, as_of, title, text, key = (_sheet_day(posted), _sheet_day(as_of), _sheet_text(title),
+                                           _sheet_text(text), _sheet_text(key))
+        if kind == "comment" and title.startswith(COMMENT_LABEL):
+            title = title[len(COMMENT_LABEL):]
+        upsert_item(con, key, kind, who, _sheet_text(sub), title, itype or None, posted, url or None)
+        if text:
+            con.execute("UPDATE pro_items SET text=? WHERE item_key=? AND COALESCE(text, '')=''", (text, key))
+        seen["items"] += 1
+        if as_of:
+            snapshot_values(con, as_of, key, *map(_sheet_number, (views, rate, replies, shares, awards)))
+            seen["snapshots"] += 1
+            newest[(who, kind)] = max(newest.get((who, kind), ""), as_of)
+    known = {r[0] for r in con.execute("SELECT item_key FROM pro_items")}
+    for day, key, kind, acct, _, _, views, rate, replies, shares, awards in rows_of("content_history", history,
+                                                                                    len(HISTORY)):
+        who, key = mine(acct), _sheet_text(key)
+        if not who:
+            continue
+        day = _sheet_day(day)
+        if not day:
+            raise SheetValueError("no export_date")
+        if key not in known:
+            more = sum(1 for r in history[1:] if len(r) > 3 and mine(r[3]) and _sheet_text(r[1]) not in known) - 1
+            raise SheetValueError("numbers of a post or comment that isn't in the “content” tab" + (
+                f" (and {more} more like it)" if more else ""))
+        snapshot_values(con, day, key, *map(_sheet_number, (views, rate, replies, shares, awards)))
+        seen["snapshots"] += 1
+        newest[(who, kind)] = max(newest.get((who, kind), ""), day)
+    for acct, day, views, upvotes, followers in rows_of("account_daily", account, 5):
+        who = mine(acct)
+        if not who:
+            continue
+        if not _sheet_text(day).strip():
+            raise SheetValueError("no date")
+        save_day(con, who, _sheet_day(day), *map(_sheet_number, (views, upvotes, followers)), newer=False,
+                 higher=True)
+        seen["days"] += 1
+
+
+def sheet_targets(settings_data: dict) -> list[dict]:
     """The Sheets to write: the All clients Sheet first (if chosen), then each active client's own, as
-    {"key", "name", "sheet_id", "users", "allow_drop"}. Their tables aren't read here: build_tables(con,
-    t["users"]) makes one target's at a time. A client whose Sheet is also another client's or the All
+    {"key", "name", "sheet_id", "users"}. Their tables aren't read here: build_tables(con, t["users"]) makes
+    one target's at a time. A client whose Sheet is also another client's or the All
     clients Sheet is left out (nothing gets mixed up). Paused clients are never written, and their rows
     leave the All clients Sheet."""
     clients = settings_data.get("clients") or []
@@ -609,14 +872,9 @@ def sheet_targets(con: sqlite3.Connection, settings_data: dict) -> list[dict]:
         everyone |= users
         sheet = c.get("sheet_id")
         if sheet and users and used[sheet] == 1 and sheet != all_sheet:
-            targets.append({"key": c["id"], "name": c["name"], "sheet_id": sheet, "users": users, "allow_drop": 0})
+            targets.append({"key": c["id"], "name": c["name"], "sheet_id": sheet, "users": users})
     if all_sheet:
-        # content rows that may leave it: the items (with numbers) of anyone not among the active clients
-        where, args = _who(everyone, "COALESCE(account, '')")
-        gone = con.execute(f"SELECT COUNT(*) FROM pro_items i WHERE NOT ({where}) AND EXISTS "
-                           f"(SELECT 1 FROM pro_snapshots s WHERE s.item_key=i.item_key)", args).fetchone()[0]
-        targets.insert(0, {"key": "all", "name": "All clients", "sheet_id": all_sheet, "users": everyone,
-                           "allow_drop": gone})
+        targets.insert(0, {"key": "all", "name": "All clients", "sheet_id": all_sheet, "users": everyone})
     return targets
 
 

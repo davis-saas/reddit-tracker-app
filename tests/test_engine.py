@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import errno
+import re
 import shutil
 import sqlite3
 import sys
@@ -127,6 +128,10 @@ class PreviewAndImport(EngineCase):
         saved_before = list(self.con.iterdump())
         plan = self.preview(files)
         self.assertEqual(list(self.con.iterdump()), saved_before)  # a preview saves nothing
+        none = re.sub(r"(?m)^(\d{4}-\d\d-\d\d),.*$", r"\1,0,0,0", ACCOUNT_CSV)  # two new accounts: alike, but two files
+        new = self.preview([dropped("x", "acme_jane Account Performance Report.csv", none, 1),
+                            dropped("y", "bolt_bikes Account Performance Report.csv", none, 1)])
+        self.assertEqual([f["status"] for f in new["files"]], ["ready", "ready"])
         self.assertEqual({f["id"]: f["status"] for f in plan["files"]},
                          {"a": "ready", "b": "same_file", "c": "ready", "d": "paused", "e": "new_client",
                           "f": "needs_client", "g": "cant_use", "h": "ready"})
@@ -157,8 +162,9 @@ class PreviewAndImport(EngineCase):
                          .fetchone()[0], 0)
         self.assertEqual(self.con.execute("SELECT COUNT(*) FROM pro_items WHERE account='bolt_bikes'").fetchone()[0], 2)
         self.assertEqual(result["receipt"], [
-            {"client": "c-acme", "name": "Acme Jane", "lines": ["3 posts (3 new)"]},
-            {"client": "c-bolt", "name": "Bolt Bikes", "lines": ["2 comments (2 new)", "Account numbers up to Thu 8 Oct"]}])
+            {"client": "c-acme", "name": "Acme Jane", "lines": ["3 posts (3 new)"], "missing": []},
+            {"client": "c-bolt", "name": "Bolt Bikes", "lines": ["2 comments (2 new)", "Account numbers up to Thu 8 Oct"],
+             "missing": []}])
         self.assertEqual(len(list(self.backups.iterdir())), 1)  # the database was copied first
         # kept copies are named after the account they were stored under, so dropping them again files them the same way
         kept = sorted(self.uploads.iterdir())
@@ -189,7 +195,8 @@ class PreviewAndImport(EngineCase):
         r = self.run_import([dropped("a", "bolt_bikes Comment Insights Report.csv", many.replace("2026-10-09", "2026-10-11"),
                                      expect="c-bolt"),
                              dropped("b", "bolt_bikes Comment Insights Report (1).csv", later, expect="c-bolt")])
-        self.assertEqual(r["receipt"], [{"client": "c-bolt", "name": "Bolt Bikes", "lines": ["9 comments (3 new)"]}])
+        self.assertEqual(r["receipt"], [{"client": "c-bolt", "name": "Bolt Bikes", "lines": ["9 comments (3 new)"],
+                                         "missing": []}])
 
     def test_a_paused_client_cant_be_chosen(self):
         f = self.one("renamed.csv", POSTS_CSV, client="c-old")
@@ -267,7 +274,8 @@ class Guards(EngineCase):
         self.assertEqual((f["status"], f["export_day"], f["rows"]), ("ready", "2026-10-12", 0))
         self.assertEqual(f["summary"], "No posts in Reddit Pro yet. Nothing to add, and that's fine.")
         r = self.run_import([{**empty, "expect": "c-bolt"}])
-        self.assertEqual(r["receipt"], [{"client": "c-bolt", "name": "Bolt Bikes", "lines": ["no posts yet"]}])
+        self.assertEqual(r["receipt"], [{"client": "c-bolt", "name": "Bolt Bikes", "lines": ["no posts yet"],
+                                         "missing": []}])
         self.assertEqual(store.client_activity(self.con, {"bolt_bikes"})["post"], "2026-10-12")
         self.assertEqual(self.preview([empty])["files"][0]["status"], "already")
         self.assertEqual(self.one("bolt_bikes Post Insights Report.csv", b.report("post"))["export_day"], "2026-10-12")
@@ -360,10 +368,11 @@ class Warnings(EngineCase):
         # a busy account: comments posted since the last upload are already out of Reddit's file
         busy = b.report("comment", b.comment_rows(100, day="2026-10-20", newest="2026-10-19", per_day=10, prefix="k"))
         self.assertEqual(self.warnings("acme_jane Comment Insights Report (1).csv", busy), [
-            {"text": "Comments posted between Thu 8 Oct and Sat 10 Oct weren't in any upload, so they're missing. "
-                     "Upload more often.", "level": "note"},
+            {"text": engine.lost_text("comment", "2026-10-08", "2026-10-10"), "level": "lost"},
             {"text": "Reddit's file only reaches back 10 days, so these comments stop updating after that and get no "
                      "30-day views.", "level": "note"}])
+        self.assertIn("Some comments posted between Thu 8 Oct and Sat 10 Oct may be missing: Reddit's file only lists "
+                      "the newest 100", engine.lost_text("comment", "2026-10-08", "2026-10-10"))
         calm = b.report("comment", b.comment_rows(100, day="2026-10-09", newest="2026-10-08", per_day=3, prefix="k"))
         self.assertEqual(self.warnings("acme_jane Comment Insights Report (1).csv", calm), [])
 
@@ -376,6 +385,55 @@ class Warnings(EngineCase):
             notes = self.warnings("bolt_bikes Comment Insights Report.csv", b.report("comment", rows))
             self.assertEqual(notes[-1]["text"], f"Reddit's file only reaches back {back}, so these comments stop "
                                                 "updating after that and get no 30-day views.")
+
+
+    def test_posts_fall_out_of_reddits_file_too(self):
+        self.store_file("acme_jane Post Insights Report.csv", POSTS_CSV, "c-acme")
+        busy = b.report("post", b.post_rows(100, day="2026-10-20", newest="2026-10-19", per_day=10))
+        self.assertEqual(self.warnings("acme_jane Post Insights Report (1).csv", busy),
+                         [{"text": engine.lost_text("post", "2026-10-08", "2026-10-10"), "level": "lost"}])
+        # the import says it again in its receipt; another upload with some of the same posts says nothing
+        r = self.store_file("acme_jane Post Insights Report (1).csv", busy, "c-acme")
+        self.assertEqual(r["receipt"][0]["missing"], [engine.lost_text("post", "2026-10-08", "2026-10-10")])
+        more = b.report("post", b.post_rows(100, day="2026-10-21", newest="2026-10-19", per_day=10))
+        self.assertEqual(self.store_file("acme_jane Post Insights Report (2).csv", more, "c-acme")["receipt"][0]["missing"], [])
+        lost = store.lost_periods(self.con, {"acme_jane"}, "2026-01-01")
+        self.assertEqual(lost, [("post", "2026-10-08", "2026-10-10")])
+        self.assertEqual(engine.missing_notes(self.con, {"acme_jane"}, dt.date(2026, 11, 1), lost),
+                         [{"text": engine.lost_text("post", "2026-10-08", "2026-10-10"), "level": "lost"}])
+        self.assertEqual(engine.missing_notes(self.con, {"acme_jane"}, dt.date(2027, 2, 1), lost), [])  # old news
+
+    def test_account_days_missing_in_the_middle(self):
+        name = "acme_jane Account Performance Report.csv"
+        self.store_file(name, b.report("account", b.day_rows("2026-09-01", 10)), "c-acme")
+        r = self.store_file(name, b.report("account", b.day_rows("2026-09-15", 24)), "c-acme")
+        said = ("4 days of Account numbers are missing (Fri 11 Sep – Mon 14 Sep). Download the Account report again "
+                "with Past year chosen, and drop it here.")
+        self.assertEqual(r["receipt"][0]["missing"], [said])
+        self.assertEqual(engine.missing_notes(self.con, {"acme_jane"}, dt.date(2026, 10, 9), []),
+                         [{"text": said, "level": "redo"}])
+        # Past year brings back three of them; the fourth isn't in Reddit's own file, so it's never asked for again
+        r = self.store_file(name, b.report("account", b.day_rows("2026-08-01", 70, skip={42})), "c-acme")
+        self.assertEqual(r["receipt"][0]["missing"], [])
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM account_daily").fetchone()[0], 69)
+
+    def test_day_ranges(self):
+        self.assertEqual(engine.day_ranges(["2026-09-03"]), "Thu 3 Sep")
+        self.assertEqual(engine.day_ranges(["2026-08-01", "2026-08-02", "2026-08-10", "2026-08-20", "2026-08-30",
+                                            "2026-08-31"]),
+                         "Mon 10 Aug, Thu 20 Aug, Sun 30 Aug – Mon 31 Aug and 2 days before that")
+
+    def test_a_column_reddit_dropped(self):
+        self.store_file("acme_jane Post Insights Report.csv", POSTS_CSV, "c-acme")
+        short = b.without(POSTS_CSV, "Total Shares", "Post Type")
+        self.assertEqual(self.one("acme_jane Post Insights Report.csv", short)["status"], "already")
+        newer = short.replace("2026-10-08", "2026-10-09").replace(",100,", ",150,")
+        r = self.store_file("acme_jane Post Insights Report.csv", newer, "c-acme")
+        self.assertEqual((r["imported"], r["files"][0]["warnings"]), (1, [
+            {"text": "Reddit's file has no Post Type, Total Shares columns any more. Everything else in it is used, and "
+                     "the numbers already saved stay.", "level": "note"}]))
+        rows = [r for r in store.build_tables(self.con, {"acme_jane"})["content"][1:] if r[9] == 150]
+        self.assertEqual([(r[7], r[12]) for r in rows], [("Text", 1)])  # the last known type and shares
 
 
 class Failures(EngineCase):
@@ -400,7 +458,7 @@ class Failures(EngineCase):
                                  "Press Import again for the rest.")
         self.assertEqual((r["imported"], saved, r["counts"]["needs_you"]), (1, [1], 1))
         self.assertEqual(r["receipt"], [{"client": "c-acme", "name": "Acme Jane",
-                                         "lines": ["Account numbers up to Thu 8 Oct"]}])
+                                         "lines": ["Account numbers up to Thu 8 Oct"], "missing": []}])
         self.assertEqual(self.con.execute("SELECT COUNT(*) FROM pro_items").fetchone()[0], 0)
         self.assertEqual(self.con.execute("SELECT COUNT(*) FROM uploads").fetchone()[0], 1)  # rolled back with its rows
         # a kept copy that can't be written is a note; the import itself is saved
@@ -479,7 +537,7 @@ class Failures(EngineCase):
             for t in threads:
                 t.join()
         self.assertEqual(errors, [])
-        self.assertEqual(len(list(self.backups.iterdir())), 5)
+        self.assertEqual(len(list(self.backups.iterdir())), 6)  # the newest five and this week's first
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ atomically, so a power cut can never leave it half-written.
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
@@ -15,7 +16,7 @@ import secrets
 import tempfile
 import threading
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 from rt import csvfiles, paths
 
@@ -53,8 +54,8 @@ def empty() -> dict:
     return {"version": 1, "clients": [], "all_sheet": None, "options": {"access_key": None}}
 
 
-def atomic_write(path: Path, data: bytes, mode: int = 0o600) -> None:
-    """Write via a temp file in the same folder and swap it in: the file is always the old or the new version."""
+def _ready(path: Path, data: bytes, mode: int = 0o600) -> str:
+    """A temp file with this data, safely on the disk, next to the file it's going to replace."""
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as f:
@@ -62,12 +63,28 @@ def atomic_write(path: Path, data: bytes, mode: int = 0o600) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp, mode)
+    except BaseException:
+        _drop(tmp)
+        raise
+    return tmp
+
+
+def _drop(tmp: str) -> None:
+    with contextlib.suppress(OSError):
+        os.unlink(tmp)
+
+
+def atomic_write(path: Path, data: bytes, mode: int = 0o600) -> None:
+    """Write via a temp file in the same folder and swap it in: the file is always the old or the new version."""
+    _swap(_ready(path, data, mode), path)
+
+
+def _swap(tmp: str, path: Path) -> None:
+    """Put a file from _ready in place."""
+    try:
         paths.replace(tmp, path)
     except BaseException:
-        try:
-            os.unlink(tmp)
-        except FileNotFoundError:
-            pass
+        _drop(tmp)
         raise
     try:  # make the swap itself survive a power cut (not possible on Windows)
         dirfd = os.open(path.parent, os.O_RDONLY)
@@ -125,6 +142,11 @@ def _parse(raw: bytes) -> tuple[dict | None, str | None]:
     return data, None
 
 
+def readable(raw: bytes) -> dict | None:
+    """The settings in a file's bytes, or None when it isn't a good settings file."""
+    return _parse(raw)[0]
+
+
 def _same(a: str | None, b: str | None) -> bool:
     return (a or "").casefold() == (b or "").casefold()
 
@@ -141,6 +163,11 @@ def _default_name(username: str) -> str:
 def _text(value, field: str) -> None:
     if value is not None and not isinstance(value, str):
         raise SettingsError("bad_request", "That needs to be text.", field)
+
+
+def _write_failed() -> SettingsError:
+    return SettingsError("write_failed", "Couldn't save the change (the disk may be full or the folder locked). "
+                                         "Nothing was changed.")
 
 
 _NO_REV = object()  # changes made after Google answers: there is no page rev to check
@@ -233,20 +260,30 @@ class Settings:
 
     def _write(self, data: dict, raw_before: bytes | None) -> None:
         """Back up the current file (numbered, newest 20 kept), save, then refresh the last-saved copy."""
-        text = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        text = self._as_text(data)
         try:
-            folder = self._backups_folder()
-            if raw_before is not None:
-                seqs = self._seqs(SEQ_NAME)
-                seq = max(seqs, default=0) + 1  # numbers, not times: a Raspberry Pi's clock can jump back
-                atomic_write(folder / f"settings.{seq}.json", raw_before)
-                for old in sorted(seqs + [seq])[:-KEEP_BACKUPS]:
-                    (folder / f"settings.{old}.json").unlink(missing_ok=True)
-            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._keep(raw_before)
             atomic_write(self.path, text)
         except OSError:
-            raise SettingsError("write_failed", "Couldn't save the change (the disk may be full or the folder "
-                                                "locked). Nothing was changed.")
+            raise _write_failed() from None
+        self._spare(text)
+
+    @staticmethod
+    def _as_text(data: dict) -> bytes:
+        return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+    def _keep(self, raw_before: bytes | None) -> None:
+        """A numbered copy of the file that's about to be replaced."""
+        folder = self._backups_folder()
+        if raw_before is not None:
+            seqs = self._seqs(SEQ_NAME)
+            seq = max(seqs, default=0) + 1  # numbers, not times: a Raspberry Pi's clock can jump back
+            atomic_write(folder / f"settings.{seq}.json", raw_before)
+            for old in sorted(seqs + [seq])[:-KEEP_BACKUPS]:
+                (folder / f"settings.{old}.json").unlink(missing_ok=True)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+
+    def _spare(self, text: bytes) -> None:
         try:
             atomic_write(self.backups_dir / LAST_SAVED, text)
         except OSError:
@@ -410,6 +447,45 @@ class Settings:
         def change(data):
             data["options"][key] = value
         self._change(change)
+
+    @contextlib.contextmanager
+    def taking_over(self, data: dict) -> Iterator[Callable[[], None]]:
+        """Replace everything with another computer's settings (a backup file), keeping this one's own keys, together
+        with another change made inside the `with`: call what it gives right before that one is final. Both versions
+        are on the disk by then, so a full disk can't stop it, and the old one comes back when the other fails."""
+        with self._lock:
+            raw, now = self._load()
+            keys = {k: now["options"].get(k) for k in ("access_key", "local_key")}
+            new = copy.deepcopy(data)
+            new["options"].update(keys)
+            text, temps, swapped = self._as_text(new), [], False
+
+            def swap() -> None:
+                nonlocal swapped
+                try:
+                    _swap(temps[0], self.path)
+                except OSError:
+                    raise _write_failed() from None
+                swapped = True
+            try:
+                try:
+                    self._keep(raw)
+                    for version in (text, raw or b""):
+                        temps.append(_ready(self.path, version))
+                except OSError:
+                    raise _write_failed() from None
+                try:
+                    yield swap
+                except BaseException:
+                    if swapped and raw is None:
+                        self.path.unlink()
+                    elif swapped:
+                        _swap(temps[1], self.path)
+                    raise
+            finally:
+                for tmp in temps:
+                    _drop(tmp)
+            self._spare(text)
 
     def new_access_key(self) -> str:
         """Make (or replace) the key in the link other devices use. 12 url-safe characters."""

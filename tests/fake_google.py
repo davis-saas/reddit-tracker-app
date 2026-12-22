@@ -313,7 +313,10 @@ class FakeGoogle:
     def _handle(self, h: BaseHTTPRequestHandler, method: str) -> None:
         raw_path, _, query = h.path.partition("?")
         path = urllib.parse.unquote(raw_path)
-        params = dict(urllib.parse.parse_qsl(query, keep_blank_values=True))
+        pairs = urllib.parse.parse_qsl(query, keep_blank_values=True)
+        params = dict(pairs)
+        if "ranges" in params:  # the one parameter that may come several times
+            params["ranges"] = [v for k, v in pairs if k == "ranges"]
         size = int(h.headers.get("Content-Length") or 0)
         raw = h.rfile.read(size) if size else b""
         try:
@@ -541,7 +544,7 @@ class FakeGoogle:
     def _sheets(self, method: str, path: str, params: dict, body, account: str) -> tuple:
         if path == "/v4/spreadsheets" and method == "POST":
             return self._create(body or {}, account)
-        m = re.fullmatch(r"/v4/spreadsheets/([^/:]+)(:batchUpdate|/values:batchClear|/values/(.+))?", path)
+        m = re.fullmatch(r"/v4/spreadsheets/([^/:]+)(:batchUpdate|/values:batchClear|/values:batchGet|/values/(.+))?", path)
         if not m:
             raise ApiError(404, "Not found")
         f = self._sheet(m.group(1), account, write=method != "GET")
@@ -558,6 +561,9 @@ class FakeGoogle:
                 for key in [k for k in tab.cells if r0 <= k[0] <= r1 and c0 <= k[1] <= c1]:
                     del tab.cells[key]
             return 200, {"spreadsheetId": f.id, "clearedRanges": (body or {}).get("ranges")}, {}
+        if m.group(2) == "/values:batchGet" and method == "GET":
+            return 200, {"spreadsheetId": f.id, "valueRanges": [self._values_get(f, a1, params)
+                                                                for a1 in params.get("ranges") or []]}, {}
         if m.group(3) and method == "GET":
             return 200, self._values_get(f, m.group(3), params), {}
         if m.group(3) and method == "PUT":
