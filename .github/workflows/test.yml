@@ -1,6 +1,8 @@
 # Tries Reddit Tracker on GitHub's own throwaway computers. It has no access to anything: no Google, no clients.
 name: Tests
-on: push
+on:
+  push:
+    branches: ["test-*"]  # a new version is tried on a branch like test-1.3.0 before it's published
 permissions:
   contents: read
 env:
