@@ -10,6 +10,7 @@ import io
 import json
 import socket
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -30,6 +31,7 @@ from fake_google import FakeClock, FakeGoogle  # noqa: E402
 from rt import VERSION, engine, paths, server, store  # noqa: E402
 from rt.google import GoogleError  # noqa: E402
 from rt.server import CANT_SAVE, REPORT_TEMPLATE, App, create, sheet_card  # noqa: E402
+from rt.settings import Settings  # noqa: E402
 
 POSTS = ("acme_jane Post Insights Report.csv", b.POSTS_CSV)
 COMMENTS = ("acme_jane Comment Insights Report.csv", b.COMMENTS_CSV)
@@ -84,9 +86,12 @@ class Base(unittest.TestCase):
 
     # ---------------------------------------------------------------- requests
 
+    def local_cookie(self) -> str:
+        return f"{server.local_cookie(self.port)}={self.app.local_key()}"
+
     def call(self, method: str, path: str, body=None, headers=None, raw: bytes | None = None) -> Answer:
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
-        h = {"Host": self.host, "Cookie": f"rt_local={self.app.local_key()}"}  # what the start file's link sets
+        h = {"Host": self.host, "Cookie": self.local_cookie()}  # what the start file's link sets
         if method == "POST":
             h.update({"Content-Type": "application/json", "X-RT": "1", "Origin": f"http://{self.host}"})
         h.update(headers or {})
@@ -169,7 +174,7 @@ class GuardTests(Base):
     def test_other_accounts_and_programs_on_this_computer_need_its_key(self):
         key = self.app.local_key()
         self.assertGreaterEqual(len(key), 24)
-        for cookie in (None, "rt_local=wrong", f"rt_key={key}"):
+        for cookie in (None, f"{server.local_cookie(self.port)}=wrong", f"rt_local={key}", f"rt_key={key}"):
             r = self.get("/api/status", headers={"Cookie": cookie})
             self.assertEqual((r.status, r.body["code"]), (403, "need_link"), cookie)
             self.assertEqual(self.post("/api/sheets/update", headers={"Cookie": cookie}).status, 403, cookie)
@@ -182,7 +187,7 @@ class GuardTests(Base):
         self.assertEqual(self.get("/?key=wrong", headers={"Cookie": None}).status, 403)
         r = self.get(f"/?key={key}", headers={"Cookie": None})
         self.assertEqual((r.status, r.headers["Location"]), (302, "/"))
-        self.assertEqual(r.headers["Set-Cookie"], f"rt_local={key}; HttpOnly; SameSite=Lax; Max-Age=31536000; Path=/")
+        self.assertEqual(r.headers["Set-Cookie"], f"rt_local_{self.port}={key}; HttpOnly; SameSite=Lax; Max-Age=31536000; Path=/")
         self.assertEqual(self.app.local_link(), f"http://127.0.0.1:{self.port}/?key={key}")
 
     def test_loopback_peer_with_a_foreign_host_is_refused(self):
@@ -216,7 +221,7 @@ class GuardTests(Base):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         c.putrequest("POST", "/api/files/preview", skip_host=True)
         for k, v in (("Host", self.host), ("Content-Type", "application/json"), ("X-RT", "1"),
-                     ("Cookie", f"rt_local={self.app.local_key()}")):
+                     ("Cookie", self.local_cookie())):
             c.putheader(k, v)
         c.endheaders()
         self.assertEqual(c.getresponse().status, 411)
@@ -392,7 +397,7 @@ class RouteTests(Base):
         s = self.status()
         self.assertEqual(set(s), {"app", "rev", "google", "clients", "all_sheet", "sheets", "last_import", "first_run", "database",
                                   "report"})
-        self.assertEqual(set(s["app"]), {"version", "network", "remote", "data_dir", "links"})
+        self.assertEqual(set(s["app"]), {"version", "network", "remote", "data_dir", "links", "can_quit"})
         self.assertEqual(set(s["google"]) - {"test_mode"},
                          {"configured", "signed_in", "email", "name", "problem", "busy", "last"})
         self.assertLessEqual({"ok", "message", "at"}, set(s["google"]["last"]))
@@ -934,40 +939,169 @@ class StartTests(Base):
         return code, out.getvalue(), got.get("server")
 
     def test_already_running_opens_it_instead(self):
-        code, said, srv = self.start("--port", str(self.port))
-        self.assertEqual((code, srv), (0, None))
-        self.assertIn(f"already running: http://127.0.0.1:{self.port}", said)  # --no-browser: nothing opened
         import reddit_tracker
-        with mock.patch.object(server.webbrowser, "open") as opened, contextlib.redirect_stdout(io.StringIO()) as out, \
-                tempfile.TemporaryDirectory() as other:
-            code = server.main(reddit_tracker.parse(["--data", other, "--port", str(self.port)]))
-        self.assertEqual((code, opened.call_args[0][0]), (0, f"http://127.0.0.1:{self.port}"))
-        self.assertIn(f"already running. Opening it: http://127.0.0.1:{self.port}", out.getvalue())
+        address = f"http://127.0.0.1:{self.port}"
+        for options, says, opens in (([], f"already running. Opening it: {address}", 1),
+                                     (["--no-browser"], f"already running: {address}", 0)):
+            with mock.patch.object(server, "open_page") as opened, contextlib.redirect_stdout(io.StringIO()) as out:
+                code = server.main(reddit_tracker.parse(["--data", str(self.data), "--port", str(self.port), *options]))
+            self.assertEqual((code, opened.call_count), (0, opens))
+            self.assertIn(says, out.getvalue())
+            if opens:
+                opened.assert_called_once_with(f"{address}/?key={self.app.local_key()}")
+
+    def test_whose_copy_is_it(self):
+        """Another account's copy on the same computer: this one opens next to it, and never gives it its key."""
+        with tempfile.TemporaryDirectory() as folder:
+            other = Path(folder)
+            Settings(other / "settings.json", other / "backups").new_local_key()
+            self.assertEqual([server.look(self.port, d)["mine"] for d in (self.data, other, other / "new")],
+                             [True, False, False])
+            asked = []
+            real = server.ping
+            with mock.patch.object(server, "DEFAULT_PORT", self.port), contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.object(server, "ping", lambda *a, **k: asked.append(k) or real(*a, **k)):
+                import reddit_tracker
+                got = []
+
+                def ready(srv):
+                    got.append(srv.server_address[1])
+                    threading.Timer(0.05, srv.shutdown).start()
+                for self.app.network in (False, True):  # also when that one is for the whole network
+                    code = server.main(reddit_tracker.parse(["--no-browser", "--data", folder]), on_ready=ready)
+                    self.assertEqual(code, 0)
+                    self.assertGreater(got.pop(), self.port)
+            self.assertNotIn(server.saved_key(other), repr(asked))
+        code, said, srv = self.start("--port", str(self.port))
+        self.assertEqual((code, srv), (1, None))
+        self.assertIn(f"another program is using port {self.port}", said)
+
+    def pretender(self, answer: dict | None) -> int:
+        """Another program that says it's Reddit Tracker, or (None) that never stops talking. Answers its port."""
+        class Pretends(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.headers.items())
+                self.send_response(200)
+                self.end_headers()
+                try:
+                    while answer is None:
+                        self.wfile.write(b" " * 100)
+                        time.sleep(0.05)
+                    self.wfile.write(json.dumps(answer).encode("utf-8"))
+                except OSError:
+                    pass
+
+            def log_message(self, *args):
+                pass
+        asked = self.asked = []
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pretends)
+        srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return srv.server_address[1]
+
+    def test_only_one_that_proves_it_is_opened(self):
+        """The browser gives every page on 127.0.0.1 this computer's key, so another program's is never opened."""
+        import reddit_tracker
+        says = {"app": "reddit-tracker", "version": "1.1.0", "network": False, "mine": True}
+        for answer, code, words in ((says, 3, "An older Reddit Tracker is already open on this computer"),
+                                    ({**says, "network": True}, 3, "paste that line again first"),
+                                    ({**says, "network": True, "proof": "guess"}, 0, "is running"),
+                                    ({**says, "proof": ["é"]}, 0, "is running"),
+                                    (None, 0, "is running")):
+            port = self.pretender(answer)
+            usual = next(p for p in range(port - 1, port - 11, -1) if server.is_free(p))
+            with mock.patch.object(server, "DEFAULT_PORT", usual), tempfile.TemporaryDirectory() as folder, \
+                    mock.patch.object(server, "open_page") as opened, contextlib.redirect_stdout(io.StringIO()) as out:
+                began = time.monotonic()
+                got = server.main(reddit_tracker.parse(["--data", folder]),
+                                  on_ready=lambda srv: threading.Timer(0.7, srv.shutdown).start())
+            self.assertEqual(got, code, answer)
+            self.assertIn(words, out.getvalue())
+            self.assertLess(time.monotonic() - began, 6)
+            self.assertNotIn(f":{port}/", repr(opened.call_args_list))
+            self.assertEqual(opened.call_count, 0 if code else 1)
+            self.assertTrue(self.asked)
+
+    def test_an_older_one_doesnt_hide_this_persons(self):
+        """An older version (another account's) has the usual port, and this person's is open on the next one."""
+        import reddit_tracker
+        real, usual = server.look, self.port - 1
+        with mock.patch.object(server, "DEFAULT_PORT", usual), mock.patch.object(server, "open_page") as opened, \
+                mock.patch.object(server, "look", lambda p, *a: {"network": False, "mine": None} if p == usual
+                                  else real(p, *a)), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(server.main(reddit_tracker.parse(["--data", str(self.data)])), 0)
+        opened.assert_called_once_with(f"http://127.0.0.1:{self.port}/?key={self.app.local_key()}")
+
+    def test_a_copy_on_a_later_port_is_found(self):
+        """It started while another program had the usual port. That program is closed now, and the icon is clicked."""
+        import reddit_tracker
+        usual = next(p for p in range(self.port - 1, self.port - 11, -1) if server.is_free(p))
+        with mock.patch.object(server, "DEFAULT_PORT", usual), mock.patch.object(server, "open_page") as opened, \
+                contextlib.redirect_stdout(io.StringIO()), mock.patch.object(server, "create") as create_:
+            self.assertEqual(server.main(reddit_tracker.parse(["--data", str(self.data)])), 0)
+        create_.assert_not_called()  # never two of them with the same numbers
+        opened.assert_called_once_with(f"http://127.0.0.1:{self.port}/?key={self.app.local_key()}")
+
+    def test_two_copies_in_one_browser(self):
+        """Browsers send a cookie to every port of 127.0.0.1."""
+        names = [server.local_cookie(p) for p in (server.DEFAULT_PORT, 8766, 8767)]
+        self.assertEqual(names, ["rt_local", "rt_local_8766", "rt_local_8767"])
+        both = f"{server.local_cookie(self.port + 1)}=theirs; {self.local_cookie()}"
+        self.assertEqual(self.get("/api/status", headers={"Cookie": both}).status, 200)
+
+    def test_the_proof_cant_be_passed_on(self):
+        ask = "abc"
+        proof = server.ping(self.port, ask=ask)["proof"]
+        self.assertEqual(proof, server.proof(self.app.local_key(), self.port, ask))
+        self.assertNotEqual(proof, server.proof(self.app.local_key(), self.port + 1, ask))  # a program on another port
+        self.assertNotIn(self.app.local_key(), proof)
+        self.assertNotIn("proof", server.ping(self.port))
+        with mock.patch.object(server, "ping", return_value={"app": "reddit-tracker", "version": "1.1.0"}):
+            self.assertIsNone(server.look(self.port, self.data)["mine"])  # an older version doesn't say
+        with mock.patch.object(server, "ping", return_value=None):
+            self.assertIsNone(server.look(self.port, self.data))
+
+    def test_opening_the_page(self):
+        def page(system, xdg_open, *, wait=None):
+            with mock.patch.object(server.sys, "platform", system), mock.patch.object(server.webbrowser, "open") as other, \
+                    mock.patch.object(server.shutil, "which", return_value=xdg_open), \
+                    mock.patch.object(server.subprocess, "Popen") as popen:
+                popen.return_value.wait.side_effect = wait
+                server.open_page("http://x")
+            return popen, other.called
+        self.assertEqual([page(system, "/usr/bin/xdg-open")[1] for system in ("darwin", "win32")], [True, True])
+        self.assertTrue(page("linux", None)[1])
+        popen, other = page("linux", "/usr/bin/xdg-open", wait=[0])
+        self.assertEqual((popen.call_args[0][0], popen.call_args[1]["umask"], other), (["xdg-open", "http://x"], 0o022, False))
+        self.assertTrue(page("linux", "/usr/bin/xdg-open", wait=[3])[1])  # it knows no browser
+        self.assertFalse(page("linux", "/usr/bin/xdg-open", wait=subprocess.TimeoutExpired("xdg-open", 5))[1])
 
     def test_network_start_while_a_copy_for_this_computer_only_runs(self):
         code, said, srv = self.start("--network", "--port", str(self.port))  # the Raspberry Pi service
         self.assertEqual((code, srv), (3, None))  # 3: the service doesn't keep restarting
-        self.assertIn("already open on this computer, but only for this computer. Close that window, then start "
-                      "it again.", said)
+        self.assertIn("already open on this computer, but only for this computer. Quit it (Settings → Quit Reddit "
+                      "Tracker, or close its window), then start it again.", said)
         self.app.network = True
         code, said, srv = self.start("--network", "--port", str(self.port))
         self.assertEqual((code, srv), (0, None))
         self.assertIn(f"already running: http://127.0.0.1:{self.port}", said)
 
     def test_two_starts_at_the_same_moment(self):
-        other = {"app": "reddit-tracker", "version": VERSION, "network": False}
+        other = {"app": "reddit-tracker", "version": VERSION, "network": False, "mine": True}
         with socket.socket() as busy:  # the other copy took the port just after this one checked it
             busy.bind(("127.0.0.1", 0))
             busy.listen(1)
             taken = busy.getsockname()[1]
             answers = iter([None, other])
-            with mock.patch.object(server, "ping", lambda port, tries=1: next(answers)):
+            with mock.patch.object(server, "look", lambda port, data, tries=1: next(answers)):
                 code, said, srv = self.start("--port", str(taken))
         self.assertEqual((code, srv), (0, None))
         self.assertIn(f"already running: http://127.0.0.1:{taken}", said)
         # a first start: the other copy is still making the database
         for answers, want in ((iter([None, other]), 0), (iter([None, None]), 1)):
-            with mock.patch.object(server, "ping", lambda port, tries=1: next(answers)), \
+            with mock.patch.object(server, "look", lambda port, data, tries=1: next(answers)), \
                     mock.patch.object(server, "App", side_effect=sqlite3.OperationalError("database is locked")):
                 code, said, srv = self.start("--port", str(self.port))
             self.assertEqual((code, srv), (want, None))
@@ -1018,8 +1152,10 @@ class StartTests(Base):
         import reddit_tracker
         names = [n for n in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, n)]
         before = {n: signal.getsignal(getattr(signal, n)) for n in names}
-        code, said, srv = self.start()
+        with mock.patch.object(server, "DEFAULT_PORT", self.port):  # never 8765: someone may have theirs open
+            code, said, srv = self.start()
         self.assertEqual(code, 0)
+        self.assertIsNotNone(srv)
         self.assertEqual({n: signal.getsignal(getattr(signal, n)) for n in names}, before)
         if os.name != "nt":  # stopped like systemd stops it (SIGTERM), here in this process
             def stop_like_systemd(srv):

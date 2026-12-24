@@ -2,7 +2,8 @@
 """Start Reddit Tracker:  python3 reddit_tracker.py  (or double-click a start file).
 
 Options: --port 8765, --network (other devices may use it with the link), --no-browser,
---data DIR (where it keeps its files), --show-link (print the link for other devices and stop).
+--data DIR (where it keeps its files), --show-link (print the link for other devices and stop),
+--make-icon (what the start files do: make the app's icon and open it), --app (what the icon does).
 """
 # Unlike the rt files, no "from __future__ import annotations", annotations or f-strings here: Python 3.6
 # and older would stop at them before the version check below could say what's wrong.
@@ -34,6 +35,9 @@ def parse(argv):
     ap.add_argument("--no-browser", action="store_true", help="don't open the page in the browser")
     ap.add_argument("--data", default=None, help="the folder for settings, the Google sign-in and the numbers")
     ap.add_argument("--show-link", action="store_true", help="print the link for other devices, then stop")
+    ap.add_argument("--make-icon", action="store_true",
+                    help="copy the app to this computer, give it an icon, and open it (the start files do this)")
+    ap.add_argument("--app", action="store_true", help=argparse.SUPPRESS)  # started from its icon: no window
     return ap.parse_args(argv)
 
 
@@ -57,5 +61,5 @@ if __name__ == "__main__":
     os.umask(0o077)  # every file and folder it makes is readable by this computer account only
     quick_edit_off()
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from rt import server
-    sys.exit(server.main(args))
+    from rt import icon
+    sys.exit(icon.make(args) if args.make_icon else icon.run(args) if args.app else icon.window(args))

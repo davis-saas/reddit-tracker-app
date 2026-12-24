@@ -8,7 +8,7 @@ SERVICE=reddit-tracker
 UNIT="/etc/systemd/system/$SERVICE.service"
 PORT=8765
 PY=/usr/bin/python3
-OTHER_COPY="Reddit Tracker is already open on this Raspberry Pi, but only for the Raspberry Pi itself. Close that Reddit Tracker window, then run this again."
+OTHER_COPY="Reddit Tracker is already open on this Raspberry Pi, but only for the Raspberry Pi itself. Quit it there (Settings, Quit Reddit Tracker, or close its window), then run this again."
 
 fail() { echo "$*"; exit 1; }
 
@@ -36,13 +36,13 @@ UNIT_APP=${APP//%/%%}            # systemd treats % and $ specially
 EXEC_APP=${UNIT_APP//\$/\$\$}
 
 echo "Type your Raspberry Pi password if asked (nothing shows while you type)."
-# Exit code 3 means another Reddit Tracker window holds the port: restarting can't help, so systemd doesn't.
-# Any other stop (even "already running" from a window opened by hand) is restarted, so it takes over later.
+# It doesn't wait for the network, which can take minutes after a power cut: someone could open Reddit Tracker from
+# its icon on the Raspberry Pi meanwhile. Whatever stops it, it's started again: also when it was opened that way
+# first (exit code 3), so it takes over once that one is quit.
 sudo tee "$UNIT" >/dev/null <<EOF || fail "Couldn't set up Reddit Tracker's service, so nothing was started."
 [Unit]
 Description=Reddit Tracker
-After=network-online.target time-sync.target
-Wants=network-online.target
+After=time-sync.target
 
 [Service]
 User=$RUN_USER
@@ -50,8 +50,7 @@ WorkingDirectory=$UNIT_APP
 ExecStart=$PY "$EXEC_APP/reddit_tracker.py" --network --no-browser --port $PORT
 Environment=PYTHONUNBUFFERED=1
 Restart=always
-RestartSec=5
-RestartPreventExitStatus=3
+RestartSec=10
 
 [Install]
 WantedBy=multi-user.target
@@ -86,7 +85,7 @@ fi
 LINK=$(env -u RT_DATA_DIR -u XDG_DATA_HOME "$PY" "$APP/reddit_tracker.py" --show-link 2>&1)
 case "$LINK" in
   *"?key="*) ;;
-  *) fail "Reddit Tracker didn't make its link. If a Reddit Tracker window is open on this Raspberry Pi, close it and run this again. Otherwise, to see why, run:  journalctl -u $SERVICE -n 30" ;;
+  *) fail "Reddit Tracker didn't make its link. If Reddit Tracker is open on this Raspberry Pi, quit it and run this again. Otherwise, to see why, run:  journalctl -u $SERVICE -n 30" ;;
 esac
 echo
 echo "$LINK"

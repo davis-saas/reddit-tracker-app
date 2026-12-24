@@ -239,7 +239,7 @@ const SHEETS={started:'Updating your Google Sheets now.',queued:'Your Sheets upd
  not_signed_in:'Sign in with Google to put the new numbers in your Sheets.',nothing_to_do:'No client has a Google Sheet yet.'};
 const DEMO=(location.hash.match(/^#demo=(\w+)/)||[])[1]||'';
 const VIEWS=['upload','client','sheets','settings','howto'],DUE=7,LAG={post:0,comment:0,account:2};
-let copies=null,copiesKey='',S=null,plan=null,files=new Map(),nextId=1,down=false,needLink='',busy=false,checking=false,previewT=0,previewSeq=0,pollT=0,toastT=0,
+let copies=null,copiesKey='',S=null,plan=null,files=new Map(),nextId=1,down=false,closed=false,needLink='',busy=false,checking=false,previewT=0,previewSeq=0,pollT=0,toastT=0,
  note='',prevErr='',importErr='',receipt=null,signin=null,after=null,lastAt,lastFin,ended=0,barHide=false,dlgSubmit=null,opener=null,fails=0,statusErr='',pasting=0,quick=0;
 const ui={menu:false,paused:false,view:'upload',cid:''},Q='sm quiet',acting=new Set();
 const plural=(n,w)=>`${n} ${w}${n===1?'':'s'}`;
@@ -298,8 +298,8 @@ async function api(path,body){
  if(res.status===403&&data&&data.code==='need_link'){needLink=data.error;render()}
  if(!res.ok||!data)throw Object.assign(new Error(data&&data.error||`Something went wrong (error ${res.status}). Try again in a minute.`),{code:data&&data.code,field:data&&data.field});
  return data}
-const GONE="Reddit Tracker isn't answering. Start it again, then try once more.";
-function setDown(v){if(v===down)return;down=v;if(!v&&importErr.startsWith(GONE))importErr='';render();if(!v&&files.size)schedulePreview()}
+const GONE="Reddit Tracker isn't answering. Open it again, then try once more.";
+function setDown(v){if(v===down)return;down=v;if(!v)closed=false;if(!v&&importErr.startsWith(GONE))importErr='';render();if(!v&&files.size)schedulePreview()}
 function toast(msg,kind='ok',ms=6000){put($('toastmsg'),I(kind==='bad'?'alert':kind==='info'?'info':'check')+`<span>${esc(msg)}</span>`);
  $('toast').className='';clearTimeout(toastT);if(ms)toastT=setTimeout(hideToast,ms)}
 function hideToast(){$('toast').className='off'}
@@ -336,18 +336,18 @@ function cards(){const a=S.all_sheet&&S.all_sheet.id?[['All clients',S.all_sheet
 const problems=()=>cards().filter(x=>x[1].state==='problem');
 const hasFiles=c=>K3.some(k=>slotFile(c.id,k)||olderFiles(c.id,k).length);
 
-function render(){const ok=!!S&&!S.settings_problem&&!needLink;
+function render(){const ok=!!S&&!S.settings_problem&&!needLink&&!closed;
  $('loading').hidden=!!S||!!needLink||down||!!statusErr;$('app').hidden=!ok;
  for(const v of VIEWS)$('v-'+v).hidden=v!==ui.view;
  $('brand').href=$('howto-go').href=href('upload');
  renderTop();renderBanner();renderNav(ok);
  if(ok){renderStart();renderFiles();renderReceipt();renderByClient();renderClient();renderSheets();renderSettings()}renderBar()}
 
-function renderTop(){const g=S&&!S.settings_problem&&!needLink&&S.google;let h='';
+function renderTop(){const g=S&&!S.settings_problem&&!needLink&&!closed&&S.google;let h='';
  if(g&&!g.configured)h=`<span class="chip">${I('info')}${AR(g)?'Get the newest copy':"Google isn't set up"}</span>`;
  else if(g&&signin)h=`<span class="chip">${SPIN}Signing in…</span>`;
  else if(g&&g.signed_in){const w=g.email||g.name||'';h=`<div class="menuw">${B('menu',`<span class="av" aria-hidden="true">${esc(w.slice(0,1))}</span><span class="who"><span class="who-l">Signed in as </span><span class="em">${esc(w)}</span></span>${I('chev','chev')}`,'',Q+' acct',` aria-expanded="${ui.menu}"`)}`+
-  (ui.menu?`<div class="menu">${B('switch','Use a different account','',Q)+B('signout','Sign out','',Q)+B('removeaccess','Sign out and remove Google access','',Q)}</div>`:'')+'</div>'}
+  (ui.menu?`<div class="menu">${B('switch','Use a different account','',Q)+B('signout','Sign out','',Q)+B('removeaccess','Sign out and remove Google access','',Q)+(S.app.can_quit?B('quit','Quit Reddit Tracker','',Q):'')}</div>`:'')+'</div>'}
  else if(g)h=B('signin',SI(g),'','sm');
  put($('gchip'),h)}
 
@@ -374,7 +374,8 @@ function renderNav(ok){if(!ok)return put($('nav'),'');
 
 function renderBanner(){let h='';const sp=S&&S.settings_problem,box=(t,body,cls='',ic=I('alert'))=>`<div class="notice ${cls}">${ic}<div><b>${t}</b>${body}</div></div>`;
  if(needLink)h=box('This device needs the Reddit Tracker link again',`<p class="nb">${esc(needLink)}</p>`);
- else if(down)h=box("Reddit Tracker isn't answering",'<p class="nb">Start it again on the computer where it runs. This page reconnects by itself and keeps your dropped files.</p>');
+ else if(closed)h=box('Reddit Tracker is closed','<p class="nb">You can close this page. To use Reddit Tracker again, click its icon (or its start file).</p>','info',I('done'));
+ else if(down)h=box("Reddit Tracker isn't answering",'<p class="nb">Open it again on the computer where it runs. This page reconnects by itself and keeps your dropped files.</p>');
  else if(statusErr)h=box('Reddit Tracker has a problem',`<p class="nb">${esc(statusErr)} This page tries again by itself.</p>`);
  if(sp&&!needLink)h+=`<section class="card pad"><b class="bad-t">Reddit Tracker's settings file can't be read</b><p>${esc(sp.message)}</p>`+
   (sp.backup?`<p class="small muted">Last good copy: <code>${esc(sp.backup)}</code></p>`:'')+`<div class="ch">${B('restore','Restore the last good copy','','primary')}</div></section>`;
@@ -536,10 +537,11 @@ function renderSettings(){if(ui.view!=='settings')return;const g=S.google,a=S.ap
  const undo=row('Undo an import',`<p>Reddit Tracker makes a copy of your numbers before every import. Put one back to undo everything imported after it.</p>`+
   (!copies?'<p class="small muted">Looking for copies…</p>':!copies.length?'<p class="small muted">No copies yet: the first one is made at your first import.</p>':
    `<ul class="cps">${copies.slice(0,3).map(cp).join('')}</ul>`+(copies.length>3?`<details><summary>Older copies (${copies.length-3})</summary><ul class="cps">${copies.slice(3).map(cp).join('')}</ul></details>`:'')));
+ const quit=a.can_quit?row('Quit',`<p>Reddit Tracker keeps running after you close this page, so your Sheets can finish updating. You can leave it open, or quit it here.</p>`,B('quit','Quit Reddit Tracker')):'';
  const data=row('Data folder',`<code>${esc(a.data_dir)}</code><p class="small muted">Everything Reddit Tracker saves is kept here. Version ${esc(a.version)}.</p>`);
- put($('v-settings'),`<header class="vh"><div><h1 tabindex="-1">Settings</h1></div></header><section class="card" aria-label="Settings"><ul class="sl">${acct+tpl+allRow(row)+upd+back+undo+dev+data}</ul></section>`)}
+ put($('v-settings'),`<header class="vh"><div><h1 tabindex="-1">Settings</h1></div></header><section class="card" aria-label="Settings"><ul class="sl">${acct+tpl+allRow(row)+upd+back+undo+dev+quit+data}</ul></section>`)}
 
-function renderBar(){const b=$('bar');if(!S||S.settings_problem||needLink){b.hidden=true;return pad()}
+function renderBar(){const b=$('bar');if(!S||S.settings_problem||needLink||closed){b.hidden=true;return pad()}
  const j=S.sheets,g=S.google,L=live(),rd=L.filter(f=>f.import),pr=problems();let ic='',t='',sub='',acts='',list='',pct=null;const P=(s,k)=>sub+=`<p class="bs${k?` ${k}-t`:''}">${esc(s)}</p>`;
  if(busy){ic=SPIN;t=`Importing ${plural(rd.length,'file')}…`;P("Don't close this page yet.")}
  else if(rd.length){ic=I('upload','rdy');t=`${plural(rd.length,'file')} ready`;
@@ -727,6 +729,9 @@ const ACTS={
  newlink:()=>confirmDlg('Make a new link?','The old link stops working. Open the new one on each device.','Make a new link',async()=>{const r=await act('/api/network/new-link',{},'Made a new link.');
   if(r&&S.app.remote&&r.links&&r.links[0])location.href=r.links[0]}),
  paste:pasteDialog,signincancel:()=>{signin=after=null;render()},recheck:preview,
+ quit:()=>{const go=async()=>{try{await api('/api/quit',{});closed=true;fails=3;setDown(true);schedule()}catch(e){toast(e.message,'bad',0)}},
+  left=S.sheets.running?"Your Google Sheets are still being updated. What's left is done the next time you open Reddit Tracker.":files.size?"The files you dropped aren't imported yet. You'd have to drop them again.":'';
+  left?confirmDlg('Quit Reddit Tracker?',left,'Quit',go):go()},
  restore:()=>act('/api/settings/restore',{},'Restored.'),
  putback:(i,v)=>confirmDlg(`Put back the copy from ${madeAt(v)}?`,"Everything imported after it goes from this computer. The numbers you have now are copied first, so you can undo this too. Your clients stay as they are. "+askText(),
   'Put it back',async()=>putBackDone(await act('/api/backups/put-back',{id:+i},putBackText))),
@@ -745,7 +750,7 @@ const DS='https://datastudio.google.com/reporting/';
 function demo(k){const D=n=>new Date(Date.now()-n*864e5).toLocaleDateString('en-CA'),T=m=>new Date(Date.now()-m*6e4).toISOString();
  const sh=(n,state,o)=>({id:'s-'+n,title:'Reddit Tracker - '+n,url:'https://docs.google.com/',state,updated_at:T(42),report:{url:null},...o});
  const cl=(n,o)=>{const u=n.replace(' ','_');return{id:u,name:n,username:u,last:{post:D(4),comment:D(4),account:D(5)},username_locked:true,upload_by:D(-3),lost_after:null,missing:[],sheet:sh(n,'ok'),...o}};
- const s={app:{version:'1.1.0',data_dir:'~/Library/Application Support/Reddit Tracker'},google:{configured:true,signed_in:true,email:'agency@example.com'},
+ const s={app:{version:'1.2.0',can_quit:true,data_dir:'~/Library/Application Support/Reddit Tracker'},google:{configured:true,signed_in:true,email:'agency@example.com'},
   clients:[cl('Acme Jane',{lost_after:D(-9),missing:[{level:'lost',text:"Some comments posted between Tue 10 Nov and Thu 26 Nov may be missing: Reddit's file only lists the newest 100, and these weren't in any upload on this computer. Uploading every week prevents this."}],sheet:sh('Acme Jane','ok',{report:{url:DS+'acme-demo'}})}),cl('Bolt Bikes',{last:{post:D(20),comment:D(20),account:D(21)},upload_by:D(13),lost_after:D(2),missing:[{level:'redo',text:'7 days of Account numbers are missing (Mon 9 Nov – Sun 15 Nov). Download the Account report again with Past year chosen, and drop it here.'}]}),
    cl('Cedar Cafe',{last:{},upload_by:null,username_locked:false,sheet:{state:'none',fix:'choose',report:null}}),cl('Dune Divers',{paused:true})],
   all_sheet:sh('All clients','ok',{report:undefined}),sheets:{finished_at:T(42)},report:{id:'demo-template',url:DS+'demo-template',is_default:true}},g=s.google,c=s.clients;

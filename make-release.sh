@@ -18,7 +18,8 @@ with open(sys.argv[1], encoding="utf-8") as f:
 app = app.get("installed", app)
 sys.exit(0 if app.get("client_id") and app.get("client_secret") else 1)
 PY
-for f in "${FILES[@]}" rt/__init__.py rt/page.html rt/fonts/montserrat.woff2 rt/fonts/opensans.woff2; do
+for f in "${FILES[@]}" rt/__init__.py rt/page.html rt/open-mac.sh rt/fonts/montserrat.woff2 rt/fonts/opensans.woff2 \
+         rt/icons/icon.icns rt/icons/icon.ico rt/icons/icon.png; do
   [ -f "$f" ] || fail "$f is missing, so no release was made."
 done
 if grep -qv $'\r$' start-windows.bat; then fail "start-windows.bat needs Windows line endings (CRLF) on every line."; fi
@@ -28,9 +29,10 @@ command -v zip >/dev/null 2>&1 && command -v zipinfo >/dev/null 2>&1 || fail "Th
 
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
-mkdir -p "$STAGE/$NAME/rt/fonts"
+mkdir -p "$STAGE/$NAME/rt/fonts" "$STAGE/$NAME/rt/icons"
 cp "${FILES[@]}" "$STAGE/$NAME/"
-cp rt/*.py rt/page.html "$STAGE/$NAME/rt/"
+cp rt/*.py rt/page.html rt/open-mac.sh "$STAGE/$NAME/rt/"
+cp rt/icons/icon.* "$STAGE/$NAME/rt/icons/"
 cp rt/fonts/*.woff2 rt/fonts/OFL-*.txt "$STAGE/$NAME/rt/fonts/"
 chmod -R u=rwX,go=rX "$STAGE/$NAME"
 for f in "${SCRIPTS[@]}"; do chmod 755 "$STAGE/$NAME/$f"; done

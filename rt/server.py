@@ -16,9 +16,12 @@ import itertools
 import json
 import os
 import re
+import secrets
+import shutil
 import signal
 import socket
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -45,7 +48,7 @@ MAX_FILES = 200
 SIGN_IN_HOURS = 12
 LOG_BYTES = 1_000_000
 COOKIE = "rt_key"  # other devices (--network)
-LOCAL_COOKIE = "rt_local"  # this computer's own browser
+LOCAL_COOKIE = "rt_local"  # this computer's own browser (see local_cookie)
 PAGE = Path(__file__).with_name("page.html")
 FONTS = {f"/fonts/{name}.woff2": Path(__file__).with_name("fonts") / f"{name}.woff2" for name in ("montserrat", "opensans")}
 # The Data Studio report a client's "Connect a Data Studio report" copies, unless Settings names another
@@ -281,6 +284,7 @@ class App:
         self._lost: dict = {}  # {usernames: store.lost_periods}, worked out once per change to the database
         self._changes = 0
         self._closing = threading.Event()
+        self.stop = None  # set while it runs: ends the server, and so Reddit Tracker
         if network:
             self.access_key()
         self.local_key()
@@ -428,7 +432,7 @@ class App:
         g = self.google.status()
         job = self.job.state()
         out = {"app": {"version": VERSION, "network": self.network, "remote": remote, "data_dir": str(self.data),
-                       "links": self.links()},
+                       "links": self.links(), "can_quit": bool(self.stop) and not self.network},
                "rev": self.settings.rev(),
                "google": {**g, "busy": self.google.busy, "last": self.google.last},
                "clients": [], "all_sheet": None,
@@ -809,6 +813,20 @@ class App:
 
     # ---------------------------------------------------------------- the rest
 
+    def quit(self, body: dict) -> dict:
+        """Close Reddit Tracker (it has no window of its own when it's opened from its icon). An import that's
+        running is finished first; a Sheets update carries on at the next start."""
+        if self.network or not self.stop:
+            raise Refused("cant_quit", "This Reddit Tracker runs for every device on the network, so it can't be "
+                                       "closed from here.", 409)
+
+        def finish():
+            with self.db_lock:
+                time.sleep(0.3)  # the answer to the page goes out first
+                self.stop()
+        threading.Thread(target=finish, daemon=True).start()
+        return {"ok": True}
+
     def new_link(self, body: dict) -> dict:
         if not self.network:
             raise Refused("not_network", "Other devices can only use Reddit Tracker when it's started with "
@@ -846,7 +864,7 @@ ROUTES = {"/api/files/preview": App.preview, "/api/files/import": App.import_fil
           "/api/clients/remove": App.remove, "/api/sheets/new": App.new_sheet, "/api/sheets/stop": App.stop_sheet,
           "/api/sheets/update": App.update_now, "/api/sheets/check": App.check_sheet,
           "/api/sheets/replace-anyway": App.replace_anyway, "/api/sheets/use-sheet": App.use_sheet, "/api/network/new-link": App.new_link,
-          "/api/settings/restore": App.restore, "/api/report": App.report,
+          "/api/quit": App.quit, "/api/settings/restore": App.restore, "/api/report": App.report,
           "/api/backups/put-back": App.put_back, "/api/backups/carry-on": App.carry_on,
           "/api/settings/report": App.set_report_template}
 
@@ -905,7 +923,7 @@ class Handler(BaseHTTPRequestHandler):
     def allowed(self) -> bool:
         """This computer's browser with its key (other accounts and programs here don't have it), or another
         device with the --network key."""
-        if self.is_local and same_key(self.cookie(LOCAL_COOKIE), self.app.local_key()):
+        if self.is_local and same_key(self.cookie(local_cookie(self.app.port)), self.app.local_key()):
             return True
         return bool(self.app.network) and same_key(self.cookie(), self.app.access_key())
 
@@ -944,9 +962,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def need_link(self, as_page: bool = False) -> None:
         if self.is_local:
-            text = ("Open Reddit Tracker with its start file (for example start-mac.command or start-windows.bat): "
-                    "it opens the page with this computer's key. Other accounts and programs on this computer "
-                    "can't use it.")
+            text = ("Open Reddit Tracker from its icon (or its start file, for example start-mac.command or "
+                    "start-windows.bat): it opens the page with this computer's key. Other accounts and programs on "
+                    "this computer can't use it.")
         elif self.app.network:  # never the app's or data folder's place: this caller may be anyone on the network
             text = ("This device needs the Reddit Tracker link (it ends in ?key=…). On the computer where Reddit "
                     "Tracker runs, start it with --show-link to see it. Or copy it from Settings → Use from other "
@@ -992,8 +1010,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.oauth(query) if self.is_local and self.allowed() else self.need_link(as_page=True)
         if path == "/" and "key" in params:
             return self.key_link(params["key"][0])
-        if path == "/api/ping":  # the start files ask whether it's already running
-            return self.json({"app": "reddit-tracker", "version": VERSION, "network": self.app.network})
+        if path == "/api/ping":  # the start files ask whether it's already running, and whose it is
+            answer = {"app": "reddit-tracker", "version": VERSION, "network": self.app.network}
+            if self.is_local and "ask" in params:
+                answer["proof"] = proof(self.app.local_key(), self.app.port, params["ask"][0])
+            return self.json(answer)
         if not self.allowed():
             return self.need_link(as_page=path == "/")
         try:
@@ -1025,7 +1046,7 @@ class Handler(BaseHTTPRequestHandler):
         """The link for other devices: the right key sets the cookie and goes to the page."""
         if self.is_local and same_key(key, self.app.local_key()):
             return self.send(302, b"", "text/plain",
-                             (("Location", "/"),) + self.key_cookie(LOCAL_COOKIE, self.app.local_key()))
+                             (("Location", "/"),) + self.key_cookie(local_cookie(self.app.port), self.app.local_key()))
         if self.app.network and same_key(key, self.app.access_key()):
             return self.send(302, b"", "text/plain", (("Location", "/"),) + self.key_cookie())
         if self.allowed():  # this computer, or a device that still has a working key (an old bookmark)
@@ -1160,14 +1181,67 @@ def create(app: App, port: int, host: str | None = None) -> Server:
     return server
 
 
-def ping(port: int, tries: int = 1) -> dict | None:
+def local_cookie(port: int) -> str:
+    """A browser sends its cookies to every port of 127.0.0.1, so two copies next to each other (two data folders)
+    need names of their own."""
+    return LOCAL_COOKIE if port == DEFAULT_PORT else f"{LOCAL_COOKIE}_{port}"
+
+
+def is_free(port: int) -> bool:
+    """Nothing uses this port. (Asking a free port whether Reddit Tracker is there takes Windows a second.)"""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        try:
+            s.bind(("127.0.0.1", port))
+            return True
+        except OSError:
+            return False
+
+
+def proof(key: str | None, port: int, ask: str) -> str:
+    """Shows that this copy has the key, without the key itself. The port is in it, so that a program that pretends to
+    be Reddit Tracker can't pass on another copy's answer as its own."""
+    return hmac.new((key or secrets.token_hex()).encode("utf-8"), f"{port} {ask}".encode("utf-8"), "sha256").hexdigest()
+
+
+def look(port: int, data: Path, tries: int = 1) -> dict | None:
+    """The Reddit Tracker on this port (what ping says), or None. "mine" is added: whether it uses this data folder; if
+    not, it's another account's on this computer. None: it can't prove it, so it's older than 1.2.0 (or it isn't
+    Reddit Tracker at all). Only one that proved it may be opened: the browser gives the page this computer's key."""
+    ask = secrets.token_hex(16)
+    answer = ping(port, tries, ask)
+    if answer:
+        key = saved_key(data)  # after the answer: a copy that is only just starting has made it by then
+        answer["mine"] = (bool(key) and same_key(str(answer["proof"]), proof(key, port, ask)) if "proof" in answer
+                          else None)
+    return answer
+
+
+def too_old(answer: dict) -> str:
+    """What to do about a Reddit Tracker that can't prove whose it is."""
+    if answer.get("network"):
+        return ("An older Reddit Tracker is already open on this computer, for your other devices too. Close its window, "
+                "then open this again. (On a Raspberry Pi that you set up with the one line from the README, there's no "
+                "window: paste that line again first.)")
+    return ("An older Reddit Tracker is already open on this computer (maybe in another person's account). Close its "
+            "window there, then open this again.")
+
+
+def ping(port: int, tries: int = 1, ask: str = "") -> dict | None:
     """The /api/ping answer of a Reddit Tracker on this port, or None. tries > 1 also waits a moment for
     a copy that is only just starting (two starts at the same moment)."""
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     for i in range(tries):
         try:
-            with opener.open(f"http://127.0.0.1:{port}/api/ping", timeout=1) as r:
-                answer = json.loads(r.read().decode("utf-8"))
+            got, until = b"", time.monotonic() + 2
+            with socket.create_connection(("127.0.0.1", port), timeout=1) as s:
+                s.sendall(f"GET /api/ping{f'?ask={ask}' if ask else ''} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+                          .encode("ascii"))
+                # any program can be on this port: one that never stops talking must not keep this one from starting
+                while len(got) < 10_000 and time.monotonic() < until:
+                    part = s.recv(10_000)
+                    if not part:
+                        break
+                    got += part
+            answer = json.loads(got.partition(b"\r\n\r\n")[2].decode("utf-8"))
             if isinstance(answer, dict) and answer.get("app") == "reddit-tracker":
                 return answer
         except Exception:
@@ -1177,24 +1251,42 @@ def ping(port: int, tries: int = 1) -> dict | None:
     return None
 
 
-def already_running(args, port: int, answer: dict, data: Path | None = None) -> int:
-    """Reddit Tracker already answers on this port: open it (0), or say why this start can't work (3)."""
-    url = f"http://127.0.0.1:{port}"
-    key = None
-    if data is not None:
+def saved_key(data: Path) -> str | None:
+    """This computer's key, as the copy that uses this data folder saved it."""
+    try:
+        return Settings(data / "settings.json", data / "backups").option("local_key")
+    except SettingsError as e:
+        return key_in_backup(e.backup, "local_key")
+
+
+def open_page(url: str) -> None:
+    """Open the page in the browser. On Linux with xdg-open itself, so that a browser it starts doesn't take over this
+    app's private umask (its downloads would be too)."""
+    if sys.platform.startswith("linux") and shutil.which("xdg-open"):
         try:
-            key = Settings(data / "settings.json", data / "backups").option("local_key")
-        except SettingsError as e:
-            key = key_in_backup(e.backup, "local_key")
+            opening = subprocess.Popen(["xdg-open", url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, start_new_session=True, umask=0o022)
+            if opening.wait(5) == 0:
+                return
+        except subprocess.TimeoutExpired:
+            return  # on a Raspberry Pi it stays as long as the browser is open
+        except OSError:
+            pass
+    webbrowser.open(url)
+
+
+def already_running(args, port: int, answer: dict, data: Path) -> int:
+    """This person's Reddit Tracker already answers on this port: open it (0), or say why this start can't work (3)."""
+    url = f"http://127.0.0.1:{port}"
     if args.network and not answer.get("network"):
-        say("Reddit Tracker is already open on this computer, but only for this computer. Close that window, "
-            "then start it again.")
-        return 3  # won't work until the other copy is closed (the Raspberry Pi service doesn't retry on 3)
+        say("Reddit Tracker is already open on this computer, but only for this computer. Quit it (Settings → Quit "
+            "Reddit Tracker, or close its window), then start it again.")
+        return 3  # won't work until the other copy is closed (install-raspberry-pi.sh looks for 3)
     if args.network or args.no_browser:
         say(f"Reddit Tracker is already running: {url}")
     else:
         say(f"Reddit Tracker is already running. Opening it: {url}")
-        webbrowser.open(f"{url}/?key={key}" if key else url)
+        open_page(f"{url}/?key={saved_key(data)}")
     return 0
 
 
@@ -1263,10 +1355,28 @@ def main(args, on_ready=None) -> int:
     app = server = None
     served, before = False, {}
     try:
-        for p in range(port, port + (1 if args.network or args.port else 11)):  # a fixed port, or the next free one
-            answer = ping(p)
+        ports = range(port, port + (1 if args.network or args.port else 11))  # a fixed port, or the next free one
+
+        others: dict[int, dict] = {}  # {port: the Reddit Tracker there, which isn't this person's or can't prove it}
+
+        def running(p: int, tries: int = 1) -> dict | None:
+            """This person's Reddit Tracker, if it's open on this port. (For the whole network there's only one.)"""
+            answer = look(p, data, tries)
+            if answer and not (answer["mine"] or args.network):
+                others[p] = answer  # another account's is like any other program
+                return None
+            return answer
+        for p in ports:  # all of them first: the usual port may have been taken when this person's copy started
+            answer = None if p > port and is_free(p) else running(p)
             if answer:
                 return already_running(args, p, answer, data)
+        for p in ports:
+            old = next((a for a in others.values() if a["mine"] is None), None)
+            if old:  # it may be this person's: never two of them with the same numbers
+                say(too_old(old))
+                return 3
+            if p in others:  # a Mac would let this one share the port
+                continue
             try:
                 app = app or App(data, network=args.network)
                 server = create(app, p)
@@ -1275,14 +1385,16 @@ def main(args, on_ready=None) -> int:
                 say(f"Reddit Tracker didn't start. {e}")
                 return 1
             except sqlite3.Error as e:
-                answer = "locked" in str(e) and ping(p, tries=12)  # another copy starting at the same moment
+                answer = "locked" in str(e) and running(p, tries=12)  # another copy starting at the same moment
                 if answer:
                     return already_running(args, p, answer, data)
+                if p in others:
+                    continue
                 say(f"Reddit Tracker didn't start. {CANT_SAVE} Its data folder: {data}" if engine.unwritable(e) else
                     f"Reddit Tracker didn't start: its database in {data} can't be opened ({e}).")
                 return 1
             except OSError:
-                answer = ping(p, tries=2)  # taken a moment ago by another copy starting at the same moment?
+                answer = running(p, tries=2)  # taken a moment ago by another copy starting at the same moment?
                 if answer:
                     return already_running(args, p, answer, data)
         if server is None:
@@ -1301,7 +1413,7 @@ def main(args, on_ready=None) -> int:
             app.keep_checking_sign_in()
         threading.Thread(target=resume, daemon=True).start()
         if not (args.no_browser or args.network):
-            threading.Timer(0.5, webbrowser.open, [app.local_link()]).start()
+            threading.Timer(0.5, open_page, [app.local_link()]).start()
         if on_ready:
             on_ready(server)
         if threading.current_thread() is threading.main_thread():  # systemd's stop: close up like Ctrl+C
@@ -1311,8 +1423,10 @@ def main(args, on_ready=None) -> int:
             if hasattr(signal, "SIGHUP") and signal.getsignal(signal.SIGHUP) is signal.SIG_DFL:
                 before[signal.SIGHUP] = signal.signal(signal.SIGHUP, _stop)
         served = True
+        app.stop = server.shutdown
         try:
             server.serve_forever(poll_interval=0.25)
+            say("Reddit Tracker was closed from its page.")
         except KeyboardInterrupt:
             say("Reddit Tracker stopped.")
         return 0

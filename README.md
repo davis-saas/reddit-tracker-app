@@ -1,7 +1,7 @@
 # Reddit Tracker
 
 **Drop your clients' Reddit Pro reports in. Their Google Sheets fill themselves.** Free. Works on Mac,
-Windows and Raspberry Pi.
+Windows, Linux and Raspberry Pi.
 
 ## 1. Download
 
@@ -11,17 +11,25 @@ Unzip it. You get a folder called `reddit-tracker-app-main`. Put it anywhere (Do
 
 ## 2. Start it
 
-**Mac:** open the folder, double-click **start-mac.command**.
+You open the start file **once**. It gives Reddit Tracker its own icon <img src="rt/icons/icon.png" width="20" alt="">
+and opens it. **From then on, just click the icon.**
+
+**Mac:** open the folder, double-click **start-mac.command**. Reddit Tracker lands in your **Applications** folder.
 - Mac says it can't check the file? Click **Done**, open **System Settings → Privacy & Security**, scroll
   down, click **Open Anyway**. Only the first time.
 - Mac asks to install developer tools? Click **Install**, wait, then double-click the file again.
 
-**Windows:** right-click the zip → **Extract All**. Open the folder, double-click **start-windows.bat**.
-- "Windows protected your PC"? Click **More info → Run anyway**.
-- It says you need Python? Get it from [python.org/downloads](https://www.python.org/downloads/), and on the
-  first screen of the installer **tick "Add python.exe to PATH"**. Then double-click the file again.
+**Windows:** right-click the zip → **Extract All**. Open the folder, double-click **start-windows.bat**. Reddit
+Tracker lands in the **Start menu** and on your **desktop**.
+- "Windows protected your PC"? Click **More info → Run anyway**. (Just double-click it: don't choose "Run as
+  administrator".)
+- It says you need Python? Get it from [python.org/downloads](https://www.python.org/downloads/). If the installer
+  shows **"Add python.exe to PATH"**, tick it. Then double-click the file again.
 
-**Raspberry Pi:** open a terminal and paste this one line:
+**Linux:** right-click **start-linux.sh** → **Run as a Program** (or open a terminal in the folder and run
+`bash start-linux.sh`). Reddit Tracker lands in your **app menu**: press the Windows key and type Reddit.
+
+**Raspberry Pi** (always on, for every device at home or in the office): open a terminal and paste this one line:
 
 ```
 cd ~ && curl -L -o reddit-tracker.zip https://github.com/davis-saas/reddit-tracker-app/archive/refs/heads/main.zip && unzip -oq reddit-tracker.zip && mkdir -p reddit-tracker-app && cp -R reddit-tracker-app-main/. reddit-tracker-app/ && rm -rf reddit-tracker-app-main reddit-tracker.zip && bash reddit-tracker-app/install-raspberry-pi.sh
@@ -29,8 +37,11 @@ cd ~ && curl -L -o reddit-tracker.zip https://github.com/davis-saas/reddit-track
 
 It prints a link. Open it on your laptop or phone and bookmark it. ([More about the Raspberry Pi](#raspberry-pi-details))
 
-Reddit Tracker opens in your browser. **Keep its small window open while you use it.** If the page doesn't
-open, double-click the start file again.
+Reddit Tracker opens in your browser. Closed the page? Click the icon again. To close Reddit Tracker completely:
+**Settings → Quit Reddit Tracker** (on a Mac you can also right-click its Dock icon → **Quit**).
+
+You can delete the folder you downloaded: the icon has its own copy. (Not on a Raspberry Pi you set up with the line
+above: there it runs from that folder.)
 
 ## 3. Use it
 
@@ -75,8 +86,8 @@ client ([more](#a-ready-made-data-studio-report-for-each-client)).
 
 **What stays on your computer:** your client list, your Google sign-in, every number, and a copy of every report
 you drop in (in the data folder, until you delete it). Only your computer account can open that folder, and only
-your browser can open the app: it opens with a private key from the start file, so other accounts and programs
-on the same computer are turned away.
+your browser can open the app: it opens with a private key from the icon, so other accounts and programs on the
+same computer are turned away.
 
 **What goes to Google, and only to Google:** the numbers, post titles and client names that fill **your own**
 Google Sheets. Reddit Tracker can only open the Sheets it makes and the ones you choose, never anything else in
@@ -109,8 +120,8 @@ to cancel Reddit Tracker's permission. You can always remove it yourself at
   Keep it private: it's the key.
 - Reddit Tracker starts by itself whenever the Raspberry Pi starts. Don't move or delete the
   `reddit-tracker-app` folder.
-- **Reddit Tracker is already open on this Raspberry Pi**: close the Reddit Tracker window on the Raspberry
-  Pi's screen, then paste the line again.
+- **Reddit Tracker is already open on this Raspberry Pi**: quit it there (**Settings → Quit Reddit Tracker**, or
+  close its window), then paste the line again.
 - **The system is too old**: put the newest Raspberry Pi OS on the memory card with
   [Raspberry Pi Imager](https://www.raspberrypi.com/software/) (this erases the card), then paste the line again.
 
@@ -134,9 +145,8 @@ Choosing a Sheet from a laptop or phone uses the same step. Making a new Sheet d
 
 To stop the Raspberry Pi service (your clients and numbers stay): `bash ~/reddit-tracker-app/install-raspberry-pi.sh --uninstall`
 
-**Linux:** open a terminal in the folder and run `bash start-linux.sh` (needs Python 3.9 or newer).
-
-**Other options.** `python3 reddit_tracker.py` (on Windows: `py reddit_tracker.py`) also takes:
+**Without the icon.** `python3 reddit_tracker.py` (on Windows: `py reddit_tracker.py`) runs it in a terminal window
+instead: keep that window open, and close it to stop. It also takes:
 
 | Option | What it does |
 |---|---|
@@ -145,6 +155,7 @@ To stop the Raspberry Pi service (your clients and numbers stay): `bash ~/reddit
 | `--no-browser` | Don't open the browser. |
 | `--data FOLDER` | Keep settings and numbers in another folder. |
 | `--show-link` | Print the link for other devices, then stop. |
+| `--make-icon` | Make the icon and open it (what the start files do). |
 
 ---
 
@@ -239,8 +250,11 @@ Your clients, Google sign-in and numbers live in your **data folder**, not in th
 | Windows | `%APPDATA%\Reddit Tracker` |
 | Linux, Raspberry Pi | `~/.local/share/reddit-tracker` |
 
-So updating is easy: close Reddit Tracker, unzip the new version, and start it the same way. You can delete
-the old app folder. (The page shows the data folder under Settings.)
+So updating is easy: download and unzip the new version, and open its start file once. The icon you have then opens
+the new version. (The page shows the data folder and the version under Settings.)
+
+**To remove Reddit Tracker:** quit it, then delete its icon (on Linux: `rm ~/.local/share/applications/reddit-tracker.desktop`).
+Your clients and numbers stay in the data folder until you delete that too.
 
 On a Raspberry Pi, paste the same one line from [Start it](#2-start-it)
 again. It replaces the app and restarts it; your data stays.
@@ -253,8 +267,16 @@ again. It replaces the app and restarts it; your data stays.
 |---|---|
 | "Reddit Tracker needs Python" | Install Python 3.9 or newer (see [Start it](#2-start-it)), then start it again. |
 | "…Python is too old" or "the system is too old" | Mac or Windows: install the newest Python from python.org. Linux: upgrade to a newer version of your Linux. Raspberry Pi: put the newest Raspberry Pi OS on the memory card with Raspberry Pi Imager. |
-| The page doesn't open, or says to use the start file | Double-click the start file again: it opens the page with this computer's key. Typing <http://127.0.0.1:8765> yourself only works in the browser that opened it before. If another program uses that port, Reddit Tracker picks the next one and shows the address in its window. |
-| "Reddit Tracker isn't answering" | Its window was closed or the computer slept. Start it again; your dropped files stay on the page. |
+| The page doesn't open, or says to use the icon | Click the icon again: it opens the page with this computer's key. Typing <http://127.0.0.1:8765> yourself only works in the browser that opened it before. |
+| "Reddit Tracker isn't answering" | It was closed, or the computer slept. Click the icon again; your dropped files stay on the page. |
+| The icon does nothing, or says something is missing | Open the start file from the download once more: it makes the icon again. (Python may have been updated or removed.) |
+| Your clients are gone after you changed Python on Windows | Python from the Microsoft Store keeps its own copy of the data folder, and removing that Python deletes it, so don't remove it yet. Quit Reddit Tracker. Open the unzipped folder, click its address bar, type `cmd` and press Enter. Type `"%LOCALAPPDATA%\Microsoft\WindowsApps\python3.13.exe" reddit_tracker.py` with your old Python's number (Windows Settings → Apps shows it) and press Enter. Your clients are back: save a backup file (**Settings → Backup file**), close that window, click the icon and open the backup file there. |
+| Linux behind a company proxy: the icon can't reach Google | An icon doesn't get the terminal's proxy settings. Quit Reddit Tracker first (**Settings → Quit Reddit Tracker**), then start it in a terminal: `python3 ~/.local/share/reddit-tracker/app/reddit_tracker.py`. Keep that window open while you use it. |
+| Updating Python says files are still in use | Reddit Tracker is running without a window. Quit it first: **Settings → Quit Reddit Tracker**. |
+| Windows blocks `start-windows.bat` and there's no "Run anyway" | Smart App Control is on. Right-click the zip you downloaded → **Properties** → tick **Unblock** → **OK**, then **Extract All** again. |
+| "The icon couldn't be made" | Reddit Tracker still works: it opens in its own window. Keep that window open while you use it. |
+| "An older Reddit Tracker is already open" | Close its window, then open the start file or the icon again. No such window? Then it's open in another person's account on this computer. |
+| "An older Reddit Tracker is already open on this computer, for your other devices too" | You started it with `--network`: close its window, then open the start file or the icon again. On a Raspberry Pi you set up with the one line: paste that line again (see [Start it](#2-start-it)), it updates that one. |
 | "Google isn't set up in this copy" | This copy has no `google_app.json`. Ask whoever gave you the app for a complete copy. |
 | "Google no longer accepts this copy of Reddit Tracker" | Download the newest Reddit Tracker and start it the same way. Your clients and numbers are kept. |
 | Google says "Access blocked" or "This app isn't verified" | The person who published the app has to finish their Google setup (see below). |
@@ -275,7 +297,7 @@ again. It replaces the app and restarts it; your data stays.
 | "This device needs the Reddit Tracker link" | Open the link with `?key=` again. To see it, run `--show-link` on the computer where Reddit Tracker runs (for example the Raspberry Pi). |
 | After allowing Google on a phone: "This site can't be reached" | That's expected: copy the whole address and paste it into Reddit Tracker (see the copy-and-paste step above). |
 | "Reddit Tracker's settings file can't be read" | Click **Restore the last good copy**. |
-| "Reddit Tracker is already open on this computer (or Raspberry Pi), but only for…" | Another Reddit Tracker window is open there. Close it, then start Reddit Tracker (or the Raspberry Pi installer) again. |
+| "Reddit Tracker is already open on this computer (or Raspberry Pi), but only for…" | Reddit Tracker was opened there from its icon or a window. Quit it (**Settings → Quit Reddit Tracker**, or close the window), then start Reddit Tracker (or the Raspberry Pi installer) again. |
 | Raspberry Pi: nothing answers | Run `systemctl status reddit-tracker`, or `journalctl -u reddit-tracker -n 50` to see why. |
 
 Reddit Tracker also keeps a log in `log.txt` in the data folder. It never contains passwords, sign-in codes
@@ -345,8 +367,11 @@ rt/settings.py         settings.json: clients, the All clients Sheet, options
 rt/google.py           Google sign-in (PKCE, loopback or paste) and Sheets/Drive calls
 rt/sheets.py           writing the tabs, and the background Sheets job
 rt/paths.py            where files live
+rt/icon.py             the app's icon: the copy it opens, and what a click on it does
+rt/open-mac.sh         what the Mac icon runs; rt/icons/ has the pictures
 tests/                 run_tests.py, builders.py (synthetic CSVs), fake_google.py, test_*.py
-start-*.{command,bat,sh}, install-raspberry-pi.sh, make-release.sh
+start-*.{command,bat,sh}  opened once: they make the icon (or start it in a window if that fails)
+install-raspberry-pi.sh, make-release.sh
 ```
 
 Not yet checked against the real Google: whether the file chooser's answer always carries `state` (the app

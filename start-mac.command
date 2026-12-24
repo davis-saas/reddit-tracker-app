@@ -1,5 +1,5 @@
 #!/bin/bash
-# Double-click this file to start Reddit Tracker on a Mac.
+# Double-click this file once: it gives Reddit Tracker its own icon and opens it. After that, use the icon.
 cd "$(dirname "$0")" || exit 1
 
 if ! FOUND=$(python3 -c 'import sys; print("%d.%d.%d" % sys.version_info[:3]); sys.exit(sys.version_info < (3, 9))' 2>/dev/null); then
@@ -10,6 +10,17 @@ if ! FOUND=$(python3 -c 'import sys; print("%d.%d.%d" % sys.version_info[:3]); s
   fi
   read -r -p "Press Return to close this window. " _
   exit 1
+fi
+
+if [ $# -eq 0 ]; then
+  python3 reddit_tracker.py --make-icon
+  made=$?
+  [ "$made" -eq 0 ] && exit 0
+  if [ "$made" -eq 3 ]; then
+    read -r -p "Press Return to close this window. " _
+    exit 0
+  fi
+  echo "Starting Reddit Tracker in this window instead."
 fi
 
 python3 reddit_tracker.py "$@"

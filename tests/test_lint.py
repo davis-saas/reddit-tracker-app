@@ -23,12 +23,12 @@ MODE_CHARS = set("rwxabt+U")
 # Standard-library modules the app may import (sys.stdlib_module_names is 3.10+). Add one here when the app
 # needs it, but never one that Debian / Raspberry Pi OS ships separately (tkinter, venv, ensurepip, lib2to3).
 STDLIB = set("""__future__ argparse base64 binascii bisect calendar codecs collections contextlib copy csv ctypes
-dataclasses datetime email enum errno fnmatch functools glob gzip hashlib heapq hmac html http io ipaddress
-itertools json locale logging math mimetypes operator os pathlib platform queue random re secrets select
+dataclasses datetime email enum errno fcntl fnmatch functools glob gzip hashlib heapq hmac html http io ipaddress
+itertools json locale logging math mimetypes msvcrt operator os pathlib platform plistlib queue random re secrets select
 selectors shlex shutil signal socket socketserver sqlite3 ssl stat string struct subprocess sys tempfile
 textwrap threading time traceback typing unicodedata urllib uuid warnings weakref webbrowser zipfile zlib""".split())
 BASH = shutil.which("bash") if os.name == "posix" else None
-SCRIPTS = ("start-mac.command", "start-linux.sh", "install-raspberry-pi.sh", "make-release.sh")
+SCRIPTS = ("start-mac.command", "start-linux.sh", "install-raspberry-pi.sh", "make-release.sh", "rt/open-mac.sh")
 
 
 def app_files() -> list[Path]:
@@ -130,6 +130,28 @@ class LintTest(unittest.TestCase):
         self.assertEqual(raw.count(b"\n"), raw.count(b"\r\n"), "every line ends with CRLF")
         self.assertEqual(raw.count(b"\r"), raw.count(b"\r\n"))
 
+    def test_windows_start_file(self):
+        """It can't run here: its jumps, and what it does with each answer of --make-icon."""
+        lines = (ROOT / "start-windows.bat").read_text(encoding="ascii").splitlines()
+        labels = [line[1:].strip() for line in lines if line.startswith(":")]
+        jumps = {line.split("goto ", 1)[1].strip() for line in lines if "goto " in line}
+        self.assertEqual((sorted(labels), len(set(labels))), (sorted(jumps), len(labels)))
+        flow = "\n".join(line for line in lines if line and not line.startswith("rem"))
+        self.assertTrue(flow.endswith("""\
+if not "%~1"=="" goto window
+%PY% reddit_tracker.py --make-icon
+set "MADE=%errorlevel%"
+if "%MADE%"=="0" goto done
+if "%MADE%"=="3" goto done
+echo Starting Reddit Tracker in this window instead.
+:window
+%PY% reddit_tracker.py %*
+if not "%errorlevel%"=="0" pause
+exit /b
+:done
+pause
+exit /b 0"""), flow)
+
     def test_everything_compiles(self):
         self.assertTrue(app_files())
         with tempfile.TemporaryDirectory() as out:
@@ -220,6 +242,29 @@ class ScriptsTest(unittest.TestCase):
         self.assertEqual(run.returncode, 1)
         self.assertIn("sudo apt install python3", run.stdout)
 
+    def test_start_files_and_the_icon(self):
+        """What they do with each answer of --make-icon: 0 it's open from its icon, 3 close the other one first."""
+        self.fake("python3", '[ "$1" != -c ] || exit 0\n'
+                             'if [ "$2" = --make-icon ]; then echo "said something"; exit "$MADE"; fi\n'
+                             'echo "in this window"; echo ran >> "$HOME/ran"')
+        self.fake("zenity", 'echo "$*" >> "$HOME/boxes"')
+        boxes, ran = self.tmp / "boxes", self.tmp / "ran"
+        for name, screen in (("start-mac.command", {}), ("start-linux.sh", {"DISPLAY": ":0"})):
+            for made in ("0", "1", "3"):
+                run = self.run_script(ROOT / name, MADE=made, **screen)
+                self.assertIn("said something", run.stdout, (name, made))
+                self.assertEqual(ran.exists(), made == "1", (name, made, run.stdout))
+                ran.unlink(missing_ok=True)
+        # started without a window (some desktops do that), Linux shows it in a box
+        self.assertEqual(boxes.read_text(encoding="utf-8").count("--text=said something"), 3)
+        self.assertEqual(self.run_script(ROOT / "start-linux.sh", MADE="0").stdout, "in this window\n")  # no screen
+        self.fake("python3", '[ "$1" != -c ] || exit 0\n[ "$2" != --make-icon ] || { echo "no icon"; exit 1; }\n'
+                             'echo "no numbers" >&2; exit 7')
+        boxes.unlink()
+        self.assertEqual(self.run_script(ROOT / "start-linux.sh", DISPLAY=":0").returncode, 7)
+        self.assertEqual({line.split("--text=")[1] for line in boxes.read_text(encoding="utf-8").splitlines()},
+                         {"no icon", "no numbers"})
+
     @unittest.skipIf(os.geteuid() == 0 if hasattr(os, "geteuid") else False, "the installer refuses to run as root")
     def test_raspberry_pi_installer(self):
         app = self.tmp / "app"
@@ -254,10 +299,11 @@ class ScriptsTest(unittest.TestCase):
         self.assertIn(link, run.stdout)
         self.assertIn("bookmark", run.stdout)
         unit = (self.tmp / "unit").read_text(encoding="utf-8")
-        for line in ("After=network-online.target time-sync.target", "Wants=network-online.target",
-                     "Restart=always", "RestartSec=5", "RestartPreventExitStatus=3",
+        for line in ("After=time-sync.target",
+                     "Restart=always", "RestartSec=10",
                      f'ExecStart={sys.executable} "{app}/reddit_tracker.py" --network --no-browser --port {port}'):
             self.assertIn(line + "\n", unit)
+        self.assertNotIn("RestartPrevent", unit)  # it must take over once a copy opened on the Pi itself is quit
 
         other_copy = "already open on this Raspberry Pi"
         for answer, env, words in (

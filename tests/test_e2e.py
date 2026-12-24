@@ -118,7 +118,7 @@ class Journey(unittest.TestCase):
         return r.status, (json.loads(raw) if "json" in (r.getheader("Content-Type") or "") else raw.decode("utf-8")), r
 
     def local_cookie(self) -> str:
-        return f"rt_local={Settings(self.data / 'settings.json', self.data / 'backups').option('local_key')}"
+        return f"{server.local_cookie(self.port)}={Settings(self.data / 'settings.json', self.data / 'backups').option('local_key')}"
 
     def ok(self, path: str, body=None, **headers) -> dict:
         status, answer, _ = self.call("POST", path, body, headers)
