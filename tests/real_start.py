@@ -33,6 +33,8 @@ PORT = server.DEFAULT_PORT
 DATA = paths.default_data_dir()
 SHOTS = Path(sys.argv[1] if len(sys.argv) > 1 else "screenshots").resolve()
 wrong: list[str] = []
+if WINDOWS:  # GitHub's own PowerShell is another version, and Windows' one would load that one's parts
+    os.environ.pop("PSModulePath", None)
 
 
 # -------------------------------------------------------------------- small tools
@@ -123,6 +125,9 @@ def quit_it() -> None:
     problem = icon.close_running(DATA)
     check("quits when asked", not problem and not until(lambda: not trackers(), 20) is False, problem)
     check("no program is left running", not trackers(), trackers())
+    if MAC:  # the icon in the Dock closes too
+        inside = str(icons()[0] / "Contents")
+        check("its Dock icon is closed", until(lambda: not [c for _, c in programs() if c.startswith(inside)], 20))
 
 
 def download(what: str, folder: Path) -> Path:
@@ -150,7 +155,7 @@ def download(what: str, folder: Path) -> Path:
 def start_file(app: Path) -> tuple[int, str]:
     """Open the start file in a window, and press Enter when it waits."""
     if WINDOWS:
-        command = ["cmd", "/c", str(app / "start-windows.bat")]
+        command = f'cmd /s /c ""{app / "start-windows.bat"}""'
     elif MAC:
         command = [str(app / "start-mac.command")]
     else:
@@ -221,12 +226,13 @@ def first_start(app: Path) -> None:
         opening = subprocess.Popen(["bash", "start-linux.sh"], cwd=app, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     check("Reddit Tracker opens", bool(until(lambda: running(VERSION), 180)), programs())
-    say(f"       after {time.monotonic() - began:.0f} s")
+    took = time.monotonic() - began
+    check(f"within half a minute ({took:.0f} s)", took < 30)
     check("the start file heard about it", until(lambda: not (DATA / icon.REPORT).exists(), 30))
-    time.sleep(8)  # the browser
+    check("the browser opens its page", bool(until(lambda: "GET / 302" in (DATA / "log.txt").read_text(
+        encoding="utf-8"), 60)))
+    time.sleep(6)
     shot("1-first-start")
-    seen = [c for _, c in programs() if f"127.0.0.1:{PORT}/?key=" in c]
-    say(f"       the browser has its page: {bool(seen)} {seen[0][:80] if seen else ''}")
     check("the page works", page() == 200 and page("/api/status") == 200)
     if WINDOWS:
         for number, command in programs():
@@ -333,6 +339,10 @@ def older_version(old: Path, new: Path) -> None:
 
 
 def desktop() -> None:
+    if WINDOWS:  # a new Windows 11 first shows its questions about privacy, over everything
+        for name in ("WWAHost.exe", "UserOOBEBroker.exe"):
+            subprocess.run(["taskkill", "/F", "/IM", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           check=False)
     here = Path.home() / "Downloads" / "Reddit Tracker (1)"
     app = download(os.environ["GITHUB_SHA"], here)
     say(f"{sys.platform}, Python {sys.version.split()[0]}, {app}")

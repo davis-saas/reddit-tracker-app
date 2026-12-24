@@ -12,9 +12,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        python: ["3.9", "3.14"]
         include:
+          - {os: ubuntu-24.04, python: "3.9"}
+          - {os: ubuntu-latest, python: "3.14"}
+          - {os: windows-latest, python: "3.9"}
+          - {os: windows-latest, python: "3.14"}
           - {os: macos-latest, python: "3.14"}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -24,7 +26,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
-      - run: python tests/run_tests.py
+      - run: python tests/run_tests.py -j
 
   start:
     name: The start file and the icon, ${{ matrix.os }}
@@ -47,7 +49,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends xvfb xfce4-session xfce4-panel xfce4-appfinder xfdesktop4 \
             xfwm4 xfce4-settings exo-utils dbus-x11 zenity xdotool imagemagick desktop-file-utils libgtk-3-bin >/dev/null
-          mkdir -p ~/.config/xfce4 && echo "WebBrowser=google-chrome" > ~/.config/xfce4/helpers.rc
+          mkdir -p ~/.config/xfce4 && echo "WebBrowser=firefox" > ~/.config/xfce4/helpers.rc
       - name: Like a person does (Linux)
         if: runner.os == 'Linux'
         run: |

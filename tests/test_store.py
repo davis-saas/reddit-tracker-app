@@ -1,6 +1,7 @@
 """The database (rt/store.py): snapshots, dedupe, tables for the Sheets, targets and helpers."""
 from __future__ import annotations
 
+import contextlib
 import csv
 import datetime as dt
 import io
@@ -378,9 +379,8 @@ class Database(StoreCase):
         # the newest five, and the first one of this week
         self.assertEqual(sorted(p.name for p in folder.iterdir()),
                          [f"reddit-before-import.{n}.db" for n in (1, 3, 4, 5, 6, 7)])
-        copy = sqlite3.connect(str(made[-1]))
-        self.addCleanup(copy.close)
-        self.assertEqual(copy.execute("SELECT COUNT(*) FROM account_daily").fetchone()[0], 2)
+        with contextlib.closing(sqlite3.connect(str(made[-1]))) as copy:  # Windows can't delete a file that's open
+            self.assertEqual(copy.execute("SELECT COUNT(*) FROM account_daily").fetchone()[0], 2)
         # a copy every day for two years: the newest 5, the first of each of 8 weeks and of each of 12 months
         first = dt.date(2026, 1, 1)
         for p in folder.iterdir():

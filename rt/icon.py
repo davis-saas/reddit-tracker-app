@@ -119,8 +119,8 @@ def show(text: str) -> None:
     """A problem, in a box on the screen."""
     try:
         if sys.platform == "darwin":
-            subprocess.run(["/usr/bin/osascript", "-e", "on run about", "-e", "activate", "-e",
-                            f'display alert "{NAME}" message (item 1 of about) as critical', "-e", "end run", text],
+            subprocess.run(["/usr/bin/osascript", "-e", "on run argv", "-e", "activate", "-e",
+                            f'display alert "{NAME}" message (item 1 of argv) as critical', "-e", "end run", text],
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         elif os.name == "nt":
             import ctypes

@@ -61,10 +61,10 @@ class PathsTest(unittest.TestCase):
                 self.assertEqual(chosen.stat().st_mode & 0o777, 0o700)
 
     def test_default_data_dir_per_system(self):
-        home = Path("/home/acme")
+        home, xdg = Path("/home/acme"), Path("/xdg").absolute()  # on Windows that needs a drive
         cases = (("darwin", {}, home / "Library" / "Application Support" / "Reddit Tracker"),
                  ("win32", {"APPDATA": "/appdata"}, Path("/appdata") / "Reddit Tracker"),
-                 ("linux", {"XDG_DATA_HOME": "/xdg"}, Path("/xdg") / "reddit-tracker"),
+                 ("linux", {"XDG_DATA_HOME": str(xdg)}, xdg / "reddit-tracker"),
                  ("linux", {"XDG_DATA_HOME": "relative"}, home / ".local" / "share" / "reddit-tracker"),
                  ("linux", {}, home / ".local" / "share" / "reddit-tracker"))
         for platform, env, want in cases:

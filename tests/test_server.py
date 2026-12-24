@@ -8,6 +8,7 @@ import errno
 import http.client
 import io
 import json
+import os
 import socket
 import sqlite3
 import subprocess
@@ -435,8 +436,8 @@ class RouteTests(Base):
 
     def test_a_failing_status_says_why(self):
         self.add("acme_jane")
-        (self.data / "reddit.db").unlink()  # e.g. a damaged SD card
-        r = self.get("/api/status")
+        with mock.patch.object(self.app, "db_path", self.data / "gone.db"):  # e.g. a damaged SD card
+            r = self.get("/api/status")
         self.assertEqual((r.status, r.body["code"]), (500, "status_failed"))
         self.assertEqual(r.body["error"], f"Reddit Tracker can't show your clients: {server.DAMAGED}.")
 
@@ -1125,7 +1126,8 @@ class StartTests(Base):
             code, said, srv = self.start("--port", str(taken))  # a chosen port is kept: plain advice
             self.assertEqual((code, srv), (1, None))
             self.assertIn(f"another program is using port {taken}", said)
-            self.assertIn(f'for example: python3 "{paths.app_dir() / "reddit_tracker.py"}" --port {taken + 20}', said)
+            python = "py" if os.name == "nt" else "python3"
+            self.assertIn(f'for example: {python} "{paths.app_dir() / "reddit_tracker.py"}" --port {taken + 20}', said)
             with mock.patch.object(server, "DEFAULT_PORT", taken):  # the usual port: the next free one is used
                 code, said, srv = self.start()
             self.assertEqual(code, 0)
@@ -1278,9 +1280,16 @@ class HelperTests(unittest.TestCase):
         for port, host in ((8765, "127.0.0.1"), (80, "evil.example"), (80, "127.0.0.1:8765")):
             self.assertFalse(local(port, host), host)
 
+    def test_starting_never_looks_up_the_computers_name(self):
+        with mock.patch.object(socket, "getfqdn", side_effect=AssertionError("slow, and a Mac asks about it")):
+            srv = server.Server(("127.0.0.1", 0), server.Handler)
+        self.addCleanup(srv.server_close)
+        self.assertEqual((srv.server_name, srv.server_port), srv.server_address)
+
     def test_commands_say_py_on_windows(self):
         script = paths.app_dir() / "reddit_tracker.py"
-        self.assertEqual(server.run_command("--show-link"), f'python3 "{script}" --show-link')
+        here = "py" if os.name == "nt" else "python3"
+        self.assertEqual(server.run_command("--show-link"), f'{here} "{script}" --show-link')
         with mock.patch.object(server.os, "name", "nt"):
             self.assertEqual(server.run_command("--port", "8785"), f'py "{script}" --port 8785')
 

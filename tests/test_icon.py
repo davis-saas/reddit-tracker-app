@@ -344,6 +344,16 @@ class ClickTests(Folders):
         self.assertEqual((code, len(shown)), (1, 1))
         self.assertTrue(shown[0].startswith("Reddit Tracker didn't start: "), shown)
 
+    @unittest.skipUnless(sys.platform == "darwin", "the Mac's own script tool")
+    def test_the_box_on_a_mac_can_be_shown(self):
+        with mock.patch.object(icon.subprocess, "run") as run:
+            icon.show('It\'s "closed".')
+        tool, *script, text = run.call_args.args[0]
+        self.assertEqual((tool, text), ("/usr/bin/osascript", 'It\'s "closed".'))
+        made = subprocess.run(["/usr/bin/osacompile", "-o", str(self.tmp / "box.scpt"), *script],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+        self.assertEqual((made.returncode, made.stdout), (0, b""))
+
     def test_a_start_file_that_waits_is_told(self):
         def taken(args, on_ready=None):
             server.say("Another program is using port 8765.")

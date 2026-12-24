@@ -20,6 +20,7 @@ import secrets
 import shutil
 import signal
 import socket
+import socketserver
 import sqlite3
 import subprocess
 import sys
@@ -1164,6 +1165,12 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = os.name != "nt"
     app: App
+
+    def server_bind(self) -> None:
+        """Without looking up this computer's name, as HTTPServer does. Nothing needs it, and on some Macs it takes
+        half a minute and makes the Mac ask whether Python may "find devices on local networks"."""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def handle_error(self, request, client_address) -> None:
         """A request that broke off: a closed tab or a dropped connection is normal and stays quiet;
