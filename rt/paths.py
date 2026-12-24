@@ -46,14 +46,14 @@ def find_google_app_file(data: Path | None = None) -> Path | None:
     return next((Path(c) for c in candidates if c and Path(c).is_file()), None)
 
 
-def replace(src: str | Path, dst: str | Path) -> None:
-    """os.replace, retried briefly on Windows, where a reader or the virus scanner holding dst open
-    makes it fail with PermissionError for a moment."""
-    for attempt in range(20):
+def replace(src: str | Path, dst: str | Path, tries: int = 20) -> None:
+    """os.replace, retried briefly (20 tries: a second) on Windows, where a reader or the virus scanner holding dst
+    open makes it fail with PermissionError for a moment."""
+    for attempt in range(tries):
         try:
             return os.replace(src, dst)
         except PermissionError:
-            if os.name != "nt" or attempt == 19:
+            if os.name != "nt" or attempt == tries - 1:
                 raise
             time.sleep(0.05)
 

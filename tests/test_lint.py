@@ -138,14 +138,16 @@ class LintTest(unittest.TestCase):
         self.assertEqual((sorted(labels), len(set(labels))), (sorted(jumps), len(labels)))
         flow = "\n".join(line for line in lines if line and not line.startswith("rem"))
         self.assertTrue(flow.endswith("""\
+set "MADE="
 if not "%~1"=="" goto window
-%PY% reddit_tracker.py --make-icon
+%PY% "%~dp0reddit_tracker.py" --make-icon
 set "MADE=%errorlevel%"
 if "%MADE%"=="0" goto done
 if "%MADE%"=="3" goto done
 echo Starting Reddit Tracker in this window instead.
 :window
-%PY% reddit_tracker.py %*
+%PY% "%~dp0reddit_tracker.py" %*
+if defined MADE goto done
 if not "%errorlevel%"=="0" pause
 exit /b
 :done

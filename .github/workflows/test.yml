@@ -29,11 +29,14 @@ jobs:
       - run: python tests/run_tests.py -j
 
   start:
-    name: The start file and the icon, ${{ matrix.os }}
+    name: The start file and the icon, ${{ matrix.os }}${{ matrix.python }}
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, windows-11-arm, ubuntu-latest, macos-latest]
+        python: [""]
+        include:
+          - {os: windows-latest, python: " with the new Python installer"}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -57,13 +60,36 @@ jobs:
             export XDG_CURRENT_DESKTOP=XFCE DESKTOP_SESSION=xfce XDG_SESSION_TYPE=x11
             xfce4-session >/dev/null 2>&1 & sleep 10
             /usr/bin/python3 tests/real_start.py screenshots'
+      - name: Edge without its welcome pages
+        if: runner.os == 'Windows'
+        run: reg add HKLM\SOFTWARE\Policies\Microsoft\Edge /v HideFirstRunExperience /t REG_DWORD /d 1 /f
+      - name: Python's new installer, as people get it from python.org/downloads
+        if: matrix.python != ''
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+          $file = "$env:RUNNER_TEMP\python-manager.msix"
+          Invoke-WebRequest -UseBasicParsing https://www.python.org/ftp/python/pymanager/python-manager-26.5.msix -OutFile $file
+          Add-AppxPackage $file
+          Rename-Item "$env:windir\py.exe" py.old  # this computer already had the old one
+          'PYTHON_MANAGER_INCLUDE_UNMANAGED=false' | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Like a person does
-        if: runner.os != 'Linux'
+        if: runner.os == 'macOS'
         run: python tests/real_start.py screenshots
+      - name: Like a person does (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $python = "$env:pythonLocation\python.exe"
+          if ('${{ matrix.python }}') {  # a new computer has no other Python
+            $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch 'python' }) -join ';'
+          }
+          & $python tests/real_start.py screenshots
+          exit $LASTEXITCODE
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: screenshots-${{ matrix.os }}
+          name: screenshots-${{ matrix.os }}${{ matrix.python && '-new-python' }}
           path: screenshots
           if-no-files-found: ignore
           retention-days: 7

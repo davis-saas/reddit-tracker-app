@@ -1280,6 +1280,13 @@ class HelperTests(unittest.TestCase):
         for port, host in ((8765, "127.0.0.1"), (80, "evil.example"), (80, "127.0.0.1:8765")):
             self.assertFalse(local(port, host), host)
 
+    def test_a_port_that_is_open_for_the_whole_network_isnt_free(self):
+        for host in ("0.0.0.0", "127.0.0.1"):
+            with socket.socket() as busy:
+                busy.bind((host, 0))
+                busy.listen(1)
+                self.assertFalse(server.is_free(busy.getsockname()[1]), host)
+
     def test_starting_never_looks_up_the_computers_name(self):
         with mock.patch.object(socket, "getfqdn", side_effect=AssertionError("slow, and a Mac asks about it")):
             srv = server.Server(("127.0.0.1", 0), server.Handler)

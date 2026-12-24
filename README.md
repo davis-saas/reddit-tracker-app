@@ -19,12 +19,13 @@ and opens it. **From then on, just click the icon.**
   down, click **Open Anyway**. Only the first time.
 - Mac asks to install developer tools? Click **Install**, wait, then double-click the file again.
 
-**Windows:** right-click the zip → **Extract All**. Open the folder, double-click **start-windows.bat**. Reddit
-Tracker lands in the **Start menu** and on your **desktop**.
-- "Windows protected your PC"? Click **More info → Run anyway**. (Just double-click it: don't choose "Run as
-  administrator".)
-- It says you need Python? Get it from [python.org/downloads](https://www.python.org/downloads/). If the installer
-  shows **"Add python.exe to PATH"**, tick it. Then double-click the file again.
+**Windows:** right-click the zip → **Extract All**. Open the folder (if there's another one inside, open that too),
+double-click **start-windows.bat**. Reddit Tracker lands in the **Start menu** and on your **desktop**.
+- Windows asks if you're sure you want to run it? Click **Run**. "Windows protected your PC"? Click **More info → Run
+  anyway**. (Just double-click it: don't choose "Run as administrator".)
+- It says you need Python? Open [python.org/downloads](https://www.python.org/downloads/), click the big button, open
+  the file it downloads and click **Install**. If a window then asks questions, press **Enter** at each one until it
+  closes. Then double-click **start-windows.bat** again.
 
 **Linux:** right-click **start-linux.sh** → **Run as a Program** (or open a terminal in the folder and run
 `bash start-linux.sh`). Reddit Tracker lands in your **app menu**: press the Windows key and type Reddit.
@@ -253,7 +254,9 @@ Your clients, Google sign-in and numbers live in your **data folder**, not in th
 So updating is easy: download and unzip the new version, and open its start file once. The icon you have then opens
 the new version. (The page shows the data folder and the version under Settings.)
 
-**To remove Reddit Tracker:** quit it, then delete its icon (on Linux: `rm ~/.local/share/applications/reddit-tracker.desktop`).
+**To remove Reddit Tracker:** quit it, then delete its icon. (Windows has two: one on the desktop, and one
+in the Start menu: type Reddit there, click **Open file location** and delete it. Linux:
+`rm ~/.local/share/applications/reddit-tracker.desktop`)
 Your clients and numbers stay in the data folder until you delete that too.
 
 On a Raspberry Pi, paste the same one line from [Start it](#2-start-it)
@@ -273,8 +276,8 @@ again. It replaces the app and restarts it; your data stays.
 | Your clients are gone after you changed Python on Windows | Python from the Microsoft Store keeps its own copy of the data folder, and removing that Python deletes it, so don't remove it yet. Quit Reddit Tracker. Open the unzipped folder, click its address bar, type `cmd` and press Enter. Type `"%LOCALAPPDATA%\Microsoft\WindowsApps\python3.13.exe" reddit_tracker.py` with your old Python's number (Windows Settings → Apps shows it) and press Enter. Your clients are back: save a backup file (**Settings → Backup file**), close that window, click the icon and open the backup file there. |
 | Linux behind a company proxy: the icon can't reach Google | An icon doesn't get the terminal's proxy settings. Quit Reddit Tracker first (**Settings → Quit Reddit Tracker**), then start it in a terminal: `python3 ~/.local/share/reddit-tracker/app/reddit_tracker.py`. Keep that window open while you use it. |
 | Updating Python says files are still in use | Reddit Tracker is running without a window. Quit it first: **Settings → Quit Reddit Tracker**. |
-| Windows blocks `start-windows.bat` and there's no "Run anyway" | Smart App Control is on. Right-click the zip you downloaded → **Properties** → tick **Unblock** → **OK**, then **Extract All** again. |
-| "The icon couldn't be made" | Reddit Tracker still works: it opens in its own window. Keep that window open while you use it. |
+| Windows blocks `start-windows.bat` and there's no "Run" or "Run anyway" | Smart App Control is on. Right-click the zip you downloaded → **Properties** → tick **Unblock** → **OK**, then **Extract All** again. |
+| "The icon couldn't be made" | Reddit Tracker still works: it opens in its own window. Keep that window open while you use it. To try again, close it and open the start file once more. |
 | "An older Reddit Tracker is already open" | Close its window, then open the start file or the icon again. No such window? Then it's open in another person's account on this computer. |
 | "An older Reddit Tracker is already open on this computer, for your other devices too" | You started it with `--network`: close its window, then open the start file or the icon again. On a Raspberry Pi you set up with the one line: paste that line again (see [Start it](#2-start-it)), it updates that one. |
 | "Google isn't set up in this copy" | This copy has no `google_app.json`. Ask whoever gave you the app for a complete copy. |

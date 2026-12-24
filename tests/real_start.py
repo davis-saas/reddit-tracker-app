@@ -17,6 +17,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 import urllib.request
@@ -126,6 +127,12 @@ def running(version: str | None = None) -> dict | None:
     return answer if answer and answer["mine"] and version in (None, answer["version"]) else None
 
 
+def opened() -> int:
+    """How often a browser has opened the page with the key."""
+    log = DATA / "log.txt"
+    return log.read_text(encoding="utf-8").count("GET / 302") if log.exists() else 0
+
+
 def page(path: str = "/") -> int:
     """What the browser gets with this computer's key."""
     request = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", headers={
@@ -198,8 +205,8 @@ def click(which: int = 0) -> None:
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False)
 
 
-def on_screen() -> set[int]:
-    """The programs that have a window on a Mac's screen."""
+def on_screen() -> list[int]:
+    """The programs that have a window on a Mac's screen, the front one first."""
     tool = Path(tempfile.gettempdir()) / "windows"
     if not tool.exists():
         subprocess.run(["swiftc", "-o", str(tool), "-"], check=True, input=b"""import CoreGraphics
@@ -208,7 +215,7 @@ for window in CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID)
     if (box["Height"] as! Double) > 60 { print(window["kCGWindowOwnerPID"]!) }
 }
 """)
-    return {int(n) for n in subprocess.run([str(tool)], stdout=subprocess.PIPE, check=True).stdout.split()}
+    return [int(n) for n in subprocess.run([str(tool)], stdout=subprocess.PIPE, check=True).stdout.split()]
 
 
 def box() -> int:
@@ -218,9 +225,11 @@ def box() -> int:
         find = ctypes.windll.user32.FindWindowW
         find.argtypes, find.restype = [ctypes.c_wchar_p] * 2, ctypes.c_void_p
         return find("#32770", icon.NAME) or 0
-    if MAC:  # really on the screen, not only its program
-        found = next((n for n, c in programs() if "osascript" in c and "display alert" in c), 0)
-        return found if found and found in on_screen() else 0
+    if MAC:  # really on the screen, in front of the browser, not only its program
+        listed, shown = programs(), on_screen()
+        browser = {n for n, c in listed if "/Safari.app/" in c}
+        front = shown[:next((i for i, n in enumerate(shown) if n in browser), len(shown))]
+        return next((n for n, c in listed if "osascript" in c and "display alert" in c and n in front), 0)
     return next((n for n, c in programs() if re.match(r"(\S*/)?(zenity|kdialog|xmessage)\b", c)), 0)
 
 
@@ -253,20 +262,27 @@ def first_start(app: Path) -> None:
     else:  # some file managers open no window for it: what it says is shown in a box
         opening = subprocess.Popen(["bash", "start-linux.sh"], cwd=app, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    check("Reddit Tracker opens", bool(until(lambda: running(VERSION), 180)), programs())
-    took = time.monotonic() - began
-    check(f"within half a minute ({took:.0f} s)", took < 30)
+    there = bool(until(lambda: running(VERSION), 400))
+    took, limit = time.monotonic() - began, 300 if shutil.which("pymanager") else 30  # which first gets Python itself
+    check("Reddit Tracker opens", there, there or programs())
+    check(f"soon enough ({took:.0f} s)", took < limit)
     check("the start file heard about it", until(lambda: not (DATA / icon.REPORT).exists(), 30))
-    check("the browser opens its page", bool(until(lambda: "GET / 302" in (DATA / "log.txt").read_text(
-        encoding="utf-8"), 60)))
+    check("the browser opens its page", bool(until(opened, 60)))
     for n in range(1, 4):
         time.sleep(5)
         shot(f"1-first-start-{n}")
     check("the page works", page() == 200 and page("/api/status") == 200)
+    if MAC:  # a page that can't go wrong, to compare the pictures with
+        control = Path(tempfile.gettempdir()) / "control.html"
+        control.write_text("<h1 style='font-size:200px'>Control</h1>", encoding="utf-8")
+        subprocess.run(["open", "-a", "Safari", str(control)], check=False)
+        time.sleep(8)
+        shot("1-control")
     if WINDOWS:
-        for number, command in programs():
-            if "start-windows.bat" in command:  # the person closes that window
-                subprocess.run(["taskkill", "/F", "/T", "/PID", str(number)], stdout=subprocess.DEVNULL, check=False)
+        windows = [n for n, command in programs() if "start-windows.bat" in command]
+        check("the start file's window waits until it's closed", bool(windows))
+        for number in windows:  # the person closes it
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(number)], stdout=subprocess.DEVNULL, check=False)
     else:
         if LINUX:
             check("what the start file says is in a box", bool(until(box, 20)))
@@ -392,12 +408,14 @@ def desktop() -> None:
     if running():
         quit_it()
     for which in range(len(icons())):
+        before = opened()
         click(which)
         check(f"it opens from icon {which + 1}", bool(until(lambda: running(VERSION), 90)), programs())
-        time.sleep(2)
+        until(lambda: opened() > before, 30)
+        before = opened()
         click(which)
-        time.sleep(4)
-        check("clicked again while it's open: still one", len(trackers()) == 1 and bool(running()), trackers())
+        check("clicked again while it's open: the page opens again", bool(until(lambda: opened() > before, 30)))
+        check("and there's still one", len(trackers()) == 1 and bool(running()), trackers())
         quit_it()
 
     step("An update while it's open")
@@ -406,7 +424,7 @@ def desktop() -> None:
     newer = download(os.environ["GITHUB_SHA"], here)
     new_version(newer, NEXT)
     code, said = start_file(newer)
-    check("the start file ends well", code == 0, code)
+    check("the start file ends well", code == 0 and "with its own icon" in said, code)
     check("the new version is open", bool(until(lambda: running(NEXT), 60)), server.ping(PORT))
     check("only the new one", len(trackers()) == 1, trackers())
     left = [p.name for p in DATA.iterdir() if p.name.startswith(icon.LEFTOVER) or p.name == icon.REPORT]
@@ -414,6 +432,8 @@ def desktop() -> None:
 
     step("An old download is opened again")
     older = download(os.environ["GITHUB_SHA"], here.with_name("B\u0113rzs & Co 100% (2)"))
+    if WINDOWS:  # as from a folder on the company's network
+        older = Path(f"\\\\localhost\\{older.drive[0]}$", *older.parts[1:])
     code, said = start_file(older)
     check("the newer one stays", code == 0 and "A newer Reddit Tracker is already on this computer" in said
           and bool(until(lambda: running(NEXT), 60)), (code, server.ping(PORT)))
@@ -426,6 +446,36 @@ def desktop() -> None:
     check("it opens from its icon", bool(until(lambda: running(NEXT), 90)), programs())
     check("the page works", page() == 200)
     quit_it()
+    no_icon(newer)
+    if WINDOWS:
+        start_file_alone(newer)
+
+
+def no_icon(app: Path) -> None:
+    step("The icon can't be made: it runs in the start file's window")
+    shutil.rmtree(DATA / icon.COPY)
+    (DATA / icon.COPY).mkdir()  # somebody else's folder with that name
+    said: list[str] = []
+    window = threading.Thread(target=lambda: said.append(start_file(app)[1]))
+    window.start()
+    check("it opens", bool(until(lambda: running(NEXT), 120)), programs())
+    check("the page works", page() == 200)
+    check("quits when asked", not icon.close_running(DATA))
+    window.join(60)
+    check("the window says why", bool(said) and "The icon couldn't be made" in said[0])
+
+
+def start_file_alone(app: Path) -> None:
+    step("The start file without the rest, and without Python")
+    alone = Path(tempfile.mkdtemp())
+    shutil.copy(app / "start-windows.bat", alone)
+    check("it says to unzip everything", "Unzip the whole folder first" in start_file(alone)[1])
+    keep = {name: os.environ[name] for name in ("PATH", "LOCALAPPDATA")}
+    os.environ.update(PATH=str(Path(os.environ["SystemRoot"]) / "System32"), LOCALAPPDATA=str(alone))
+    try:
+        check("it says to get Python", "Reddit Tracker needs Python 3.9 or newer" in start_file(app)[1])
+    finally:
+        os.environ.update(keep)
 
 
 # -------------------------------------------------------------------- always on, for every device

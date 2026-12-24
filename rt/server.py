@@ -1198,7 +1198,9 @@ def is_free(port: int) -> bool:
     """Nothing uses this port. (Asking a free port whether Reddit Tracker is there takes Windows a second.)"""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         try:
-            s.bind(("127.0.0.1", port))
+            if os.name == "nt":  # which would share the port with a copy that's open for the whole network
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            s.bind(("" if os.name == "nt" else "127.0.0.1", port))
             return True
         except OSError:
             return False

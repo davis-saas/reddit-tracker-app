@@ -343,7 +343,7 @@ class Database(StoreCase):
             con.close()
             with self.assertRaises(store.ForeignDatabase) as cm:
                 store.connect(other)
-            self.assertIn("holds a database from another program", str(cm.exception))
+            self.assertIn(f"holds a database from another program: {other}. Move that file", str(cm.exception))
             con = sqlite3.connect(str(other))
             self.assertEqual(con.execute("PRAGMA journal_mode").fetchone()[0], "delete")  # left as it was
             con.close()

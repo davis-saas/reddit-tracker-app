@@ -53,8 +53,8 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
 SCHEMA_INDEXES = "CREATE INDEX IF NOT EXISTS pro_snapshots_item ON pro_snapshots (item_key);"
 SCHEMA += SCHEMA_INDEXES
-FOREIGN = ("This data folder holds a database from another program. Move it away or start Reddit Tracker "
-           "with another --data folder.")
+FOREIGN = ("This data folder holds a database from another program: {}. Move that file somewhere else, then open "
+           "Reddit Tracker again.")
 BACKUP_PREFIX = "reddit-before-import."
 TROUBLE = "database_trouble"  # in meta: this database replaced a damaged or missing one (trouble)
 SAME_COPY = "same_copy"  # in meta: the copy made right after one was put back (same_copy)
@@ -79,7 +79,7 @@ def connect(path: Path | str) -> sqlite3.Connection:
         names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'index')")}
         if names and not ("meta" in names and con.execute(
                 "SELECT 1 FROM meta WHERE key='schema_version'").fetchone()):
-            raise ForeignDatabase(FOREIGN)
+            raise ForeignDatabase(FOREIGN.format(path))
         con.execute("PRAGMA journal_mode=WAL")
         if not names.issuperset(TABLES + INDEXES):
             con.executescript(f"BEGIN; {SCHEMA} INSERT OR IGNORE INTO meta VALUES ('schema_version', "

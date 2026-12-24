@@ -124,10 +124,10 @@ class CopyTests(Folders):
         (home / "old").write_text("", encoding="utf-8")
         real = paths.replace
 
-        def fails(src, dst):
+        def fails(src, dst, tries):
             if Path(src).name.startswith(".reddit-tracker-new-"):
                 raise PermissionError("in use")
-            return real(src, dst)
+            return real(src, dst, tries)
         with mock.patch.object(paths, "replace", fails), self.assertRaises(PermissionError):
             icon.copy_app(self.data)
         self.assertTrue((home / "old").exists())

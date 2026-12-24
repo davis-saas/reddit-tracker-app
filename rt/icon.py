@@ -124,7 +124,7 @@ def show(text: str) -> None:
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         elif os.name == "nt":
             import ctypes
-            ctypes.windll.user32.MessageBoxW(None, text, NAME, 0x10 | 0x10000)  # an error, in front
+            ctypes.windll.user32.MessageBoxW(None, text, NAME, 0x10 | 0x10000 | 0x40000)  # an error, in front, and it stays there
         else:
             for box in (["zenity", "--error", "--no-markup", f"--title={NAME}", f"--text={text}"],
                         ["kdialog", "--title", NAME, "--error", text], ["xmessage", "-center", text],
@@ -269,13 +269,14 @@ def copy_app(data: Path) -> Path:
             _copy(here / name, new / name)
     (new / "python.txt").write_text(sys.executable + "\n", encoding="utf-8")
     _writable(new)
+    patient = 400  # about 20 seconds: a virus scanner reads all the new files first
     if home.exists():
-        paths.replace(home, old)
+        paths.replace(home, old, patient)
     try:
-        paths.replace(new, home)
+        paths.replace(new, home, patient)
     except OSError:
         if old.exists():
-            paths.replace(old, home)
+            paths.replace(old, home, patient)
         raise
     _remove(old)
     return home

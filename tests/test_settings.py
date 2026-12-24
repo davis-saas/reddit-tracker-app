@@ -1,6 +1,7 @@
 """Settings (clients, Sheets, options, backups) and the data-folder paths."""
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import os
@@ -59,6 +60,14 @@ class PathsTest(unittest.TestCase):
             self.assertTrue(chosen.is_dir() and from_env.is_dir())
             if os.name == "posix":
                 self.assertEqual(chosen.stat().st_mode & 0o777, 0o700)
+
+    def test_replace_waits_for_the_virus_scanner_on_windows(self):
+        for tries, held, done in ((20, 19, True), (20, 20, False), (400, 300, True)):
+            with mock.patch.object(paths.os, "name", "nt"), mock.patch.object(paths.time, "sleep") as sleep, \
+                    mock.patch.object(paths.os, "replace", side_effect=[PermissionError()] * held + [None]):
+                with contextlib.nullcontext() if done else self.assertRaises(PermissionError):
+                    paths.replace("a", "b", tries)
+            self.assertEqual(sleep.call_count, held if done else tries - 1)
 
     def test_default_data_dir_per_system(self):
         home, xdg = Path("/home/acme"), Path("/xdg").absolute()  # on Windows that needs a drive
