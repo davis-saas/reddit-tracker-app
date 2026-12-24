@@ -16,6 +16,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 import urllib.request
@@ -33,6 +34,7 @@ PORT = server.DEFAULT_PORT
 DATA = paths.default_data_dir()
 SHOTS = Path(sys.argv[1] if len(sys.argv) > 1 else "screenshots").resolve()
 wrong: list[str] = []
+_shell = None
 if WINDOWS:  # GitHub's own PowerShell is another version, and Windows' one would load that one's parts
     os.environ.pop("PSModulePath", None)
 
@@ -66,11 +68,22 @@ def until(test, seconds: float = 60):
         time.sleep(0.25)
 
 
-def powershell(command: str, timeout: int = 90) -> str:
-    done = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-                           "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + command], stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout, check=False)
-    return done.stdout.decode("utf-8", "replace").strip()
+def powershell(command: str) -> str:
+    """One PowerShell that stays open: on a slow computer each new one takes half a minute."""
+    global _shell
+    if not _shell:
+        _shell = subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "-"],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        powershell("[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'")
+    _shell.stdin.write(f"{command}\n'--said--'\n".encode("ascii"))  # one line: it answers line by line
+    _shell.stdin.flush()
+    said = []
+    for line in iter(_shell.stdout.readline, b""):
+        text = line.decode("utf-8", "replace").strip("\ufeff\r\n")
+        if text == "--said--":
+            return "\n".join(said).strip()
+        said.append(text)
+    raise RuntimeError("PowerShell closed: " + "\n".join(said)[-500:])
 
 
 def shot(name: str) -> None:
@@ -138,8 +151,9 @@ def download(what: str, folder: Path) -> Path:
     subprocess.run(["curl", "-sSfL", "--retry", "3", "-o", str(packed),
                     f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/archive/{what}.zip"], check=True, timeout=120)
     if WINDOWS:
-        say(powershell(f"$ProgressPreference='SilentlyContinue'; Expand-Archive -LiteralPath '{packed}' "
-                       f"-DestinationPath '{folder}'"))
+        subprocess.run(["powershell", "-NoProfile", "-Command", "$ProgressPreference='SilentlyContinue'; Expand-Archive "
+                        "-LiteralPath $env:RT_ZIP -DestinationPath $env:RT_TO"], check=True,
+                       env={**os.environ, "RT_ZIP": str(packed), "RT_TO": str(folder)})
     else:
         subprocess.run(["unzip", "-q", str(packed), "-d", str(folder)], check=True)
     packed.unlink()
@@ -184,6 +198,19 @@ def click(which: int = 0) -> None:
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False)
 
 
+def on_screen() -> set[int]:
+    """The programs that have a window on a Mac's screen."""
+    tool = Path(tempfile.gettempdir()) / "windows"
+    if not tool.exists():
+        subprocess.run(["swiftc", "-o", str(tool), "-"], check=True, input=b"""import CoreGraphics
+for window in CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]] {
+    let box = window["kCGWindowBounds"] as! [String: Any]
+    if (box["Height"] as! Double) > 60 { print(window["kCGWindowOwnerPID"]!) }
+}
+""")
+    return {int(n) for n in subprocess.run([str(tool)], stdout=subprocess.PIPE, check=True).stdout.split()}
+
+
 def box() -> int:
     """The box that Reddit Tracker shows when there's a problem: its number, or 0."""
     if WINDOWS:
@@ -191,8 +218,9 @@ def box() -> int:
         find = ctypes.windll.user32.FindWindowW
         find.argtypes, find.restype = [ctypes.c_wchar_p] * 2, ctypes.c_void_p
         return find("#32770", icon.NAME) or 0
-    if MAC:
-        return next((n for n, c in programs() if "osascript" in c and "display alert" in c), 0)
+    if MAC:  # really on the screen, not only its program
+        found = next((n for n, c in programs() if "osascript" in c and "display alert" in c), 0)
+        return found if found and found in on_screen() else 0
     return next((n for n, c in programs() if re.match(r"(\S*/)?(zenity|kdialog|xmessage)\b", c)), 0)
 
 
@@ -231,8 +259,9 @@ def first_start(app: Path) -> None:
     check("the start file heard about it", until(lambda: not (DATA / icon.REPORT).exists(), 30))
     check("the browser opens its page", bool(until(lambda: "GET / 302" in (DATA / "log.txt").read_text(
         encoding="utf-8"), 60)))
-    time.sleep(6)
-    shot("1-first-start")
+    for n in range(1, 4):
+        time.sleep(5)
+        shot(f"1-first-start-{n}")
     check("the page works", page() == 200 and page("/api/status") == 200)
     if WINDOWS:
         for number, command in programs():
@@ -276,13 +305,18 @@ def show_menu() -> None:
     """How it looks where people look for it."""
     step("Where people look for it")
     if WINDOWS:
-        powershell("(New-Object -ComObject Shell.Application).MinimizeAll()")
-        time.sleep(2)
+        for name in ("msedge.exe", "wsl.exe"):  # their welcome pages are in the way
+            subprocess.run(["taskkill", "/F", "/T", "/IM", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           check=False)
+        powershell("Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.SendKeys]::SendWait('{ESC}'); "
+                   "(New-Object -ComObject Shell.Application).MinimizeAll()")
+        time.sleep(3)
         shot("2-desktop")
-        powershell("Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.SendKeys]::SendWait('^{ESC}'); "
+        powershell("[Windows.Forms.SendKeys]::SendWait('^{ESC}'); "
                    "Start-Sleep 3; [Windows.Forms.SendKeys]::SendWait('reddit'); Start-Sleep 5")
         shot("3-start-menu")
-        powershell("Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.SendKeys]::SendWait('{ESC}{ESC}')")
+        powershell("[Windows.Forms.SendKeys]::SendWait('{ENTER}')")  # opens it like a person does
+        check("it opens from the Start menu", bool(until(lambda: running(VERSION), 90)), programs())
     elif LINUX and shutil.which("xfce4-appfinder"):
         subprocess.Popen(["xfce4-appfinder"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL)
@@ -309,7 +343,7 @@ def a_problem() -> None:
     other.close()
     click()
     check("a box says so", bool(until(box, 60)), programs())
-    time.sleep(1)
+    time.sleep(2)
     shot("5-problem")
     close_box()
     check("and nothing keeps running", until(lambda: not trackers(), 20), trackers())
@@ -330,6 +364,7 @@ def older_version(old: Path, new: Path) -> None:
         check("the start file asks to close it first", "An older Reddit Tracker is already open" in said)
         click()
         check("the icon does too", bool(until(box, 60)))
+        time.sleep(2)
         shot("6-older-version")
         close_box()
         check("1.1.0 stays as it is", (server.ping(PORT) or {}).get("version") == "1.1.0")
@@ -378,7 +413,7 @@ def desktop() -> None:
     check("nothing is left behind", not left, left)
 
     step("An old download is opened again")
-    older = download(os.environ["GITHUB_SHA"], here.with_name("Reddit Tracker (2)"))
+    older = download(os.environ["GITHUB_SHA"], here.with_name("B\u0113rzs & Co 100% (2)"))
     code, said = start_file(older)
     check("the newer one stays", code == 0 and "A newer Reddit Tracker is already on this computer" in said
           and bool(until(lambda: running(NEXT), 60)), (code, server.ping(PORT)))
