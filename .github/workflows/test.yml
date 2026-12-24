@@ -1,0 +1,78 @@
+# Tries Reddit Tracker on GitHub's own throwaway computers. It has no access to anything: no Google, no clients.
+name: Tests
+on: push
+permissions:
+  contents: read
+env:
+  PYTHONUTF8: "0"  # as on people's computers
+
+jobs:
+  tests:
+    name: Tests, ${{ matrix.os }}, Python ${{ matrix.python }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.9", "3.14"]
+        include:
+          - {os: macos-latest, python: "3.14"}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - run: git config --global core.autocrlf false  # the files as they are in the zip
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python tests/run_tests.py
+
+  start:
+    name: The start file and the icon, ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        if: runner.os != 'Linux'  # there it's the system's own
+        with:
+          python-version: "3.13"
+      - name: A desktop
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends xvfb xfce4-session xfce4-panel xfce4-appfinder xfdesktop4 \
+            xfwm4 xfce4-settings exo-utils dbus-x11 zenity xdotool imagemagick desktop-file-utils libgtk-3-bin >/dev/null
+          mkdir -p ~/.config/xfce4 && echo "WebBrowser=google-chrome" > ~/.config/xfce4/helpers.rc
+      - name: Like a person does (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- bash -c '
+            export XDG_CURRENT_DESKTOP=XFCE DESKTOP_SESSION=xfce XDG_SESSION_TYPE=x11
+            xfce4-session >/dev/null 2>&1 & sleep 10
+            /usr/bin/python3 tests/real_start.py screenshots'
+      - name: Like a person does
+        if: runner.os != 'Linux'
+        run: python tests/real_start.py screenshots
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots-${{ matrix.os }}
+          path: screenshots
+          if-no-files-found: ignore
+          retention-days: 7
+
+  always-on:
+    name: Always on, like a Raspberry Pi
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends xvfb dbus-x11 zenity libgtk-3-bin libglib2.0-bin imagemagick >/dev/null
+      - run: xvfb-run -a dbus-run-session -- /usr/bin/python3 tests/real_start.py screenshots --pi
